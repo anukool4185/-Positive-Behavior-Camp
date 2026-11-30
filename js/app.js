@@ -699,11 +699,15 @@
   async function loadTx(force) {
     const y = S.year;
     if (!force && S.cache[y]) return S.cache[y];
-    const [inc, exp] = await Promise.all([api('listIncome', { year: y }), api('listExpense', { year: y })]);
-    S.cache[y] = { inc, exp };
+    const [inc, exp, bal] = await Promise.all([api('listIncome', { year: y }), api('listExpense', { year: y }), api('balances')]);
+    S.cache[y] = { inc, exp, bal };
     return S.cache[y];
   }
   function invalidate() { S.cache = {}; }
+  /** ยอดของปีที่เลือก: ยอดยกมา รายรับ รายจ่าย คงเหลือยกไป */
+  function balOf(bal, y) {
+    return (bal || []).find((b) => b.year === y) || { year: y, opening: 0, opening_manual: false, auto_opening: 0, income: 0, expense: 0, closing: 0 };
+  }
   function emptyHTML(text, icon = 'file') { return `<div class="empty">${ic(icon)}<div>${text}</div></div>`; }
 
   // ================= Dashboard =================
@@ -712,7 +716,8 @@
     bindYear(PAGES.dashboard);
     $('#btnRef').onclick = () => { invalidate(); route(); };
     const ok = guard();
-    const { inc, exp } = ok(await loadTx());
+    const { inc, exp, bal } = ok(await loadTx());
+    const B = balOf(bal, S.year);
     const ai = inc.filter(active), ae = exp.filter(active);
     const ti = sum(ai), te = sum(ae);
     const mi = Array(12).fill(0), me = Array(12).fill(0);
@@ -732,10 +737,10 @@
       ${S.user.role === 'viewer' && S.myStudents.length ? `<div class="card"><h3>${S.user.type === 'parent' ? 'นักเรียนในความดูแล' : 'ข้อมูลของฉัน'}</h3><div class="kid-chips">${S.myStudents.map((k) => `<div class="kid"><b>${esc(k.name)}</b> · ${esc(k.student_id)} · ชั้น ${esc(classOf(k) || '-')}</div>`).join('')}</div>
         <div style="margin-top:12px"><a class="btn soft sm" href="#/my">${ic('receipt')} ดูใบเสร็จ (${mineCount} ใบในปีนี้)</a></div></div>` : ''}
       <div class="stats">
-        <div class="stat mint"><div class="lbl">${ic('in')} รายรับรวม</div><div class="val">${money(ti)}</div><div class="sub">${ai.length} ใบเสร็จ</div></div>
+        <div class="stat sky"><div class="lbl">${ic('undo')} ยอดยกมา</div><div class="val">${money(B.opening)}</div><div class="sub">จากปี ${S.year - 1}${B.opening_manual ? ' (กำหนดเอง)' : ''}</div></div>
+        <div class="stat mint"><div class="lbl">${ic('in')} รายรับรวม</div><div class="val">${money(ti)}</div><div class="sub">${ai.length} ใบเสร็จ · ${new Set(ai.map((r) => r.student_id)).size} คน</div></div>
         <div class="stat pink"><div class="lbl">${ic('ex')} รายจ่ายรวม</div><div class="val">${money(te)}</div><div class="sub">${ae.length} รายการ</div></div>
-        <div class="stat lav"><div class="lbl">${ic('wallet')} คงเหลือ</div><div class="val">${money(ti - te)}</div><div class="sub">บาท</div></div>
-        <div class="stat sky"><div class="lbl">${ic('users')} นักเรียนที่ชำระแล้ว</div><div class="val">${new Set(ai.map((r) => r.student_id)).size}</div><div class="sub">คน</div></div>
+        <div class="stat lav"><div class="lbl">${ic('wallet')} คงเหลือ</div><div class="val">${money(B.opening + ti - te)}</div><div class="sub">ยกไปปี ${S.year + 1}</div></div>
       </div>
       <div class="two-col">
         <div class="card"><h3>รายรับ-รายจ่ายรายเดือน ปี ${S.year}</h3>
@@ -1236,17 +1241,28 @@
     setMain(pageHead('รายงาน & ใบเสร็จ', 'report', 'peach', yearSelect()) + loadingCard());
     bindYear(PAGES.reports);
     const ok = guard();
-    const { inc, exp } = ok(await loadTx());
+    const { inc, exp, bal } = ok(await loadTx());
+    const B = balOf(bal, S.year);
     const ai = inc.filter(active), ae = exp.filter(active);
     const classes = [...new Set(ai.map(classOf).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'th', { numeric: true }));
     const main = $('#main');
     $('.card', main).remove();
     main.insertAdjacentHTML('beforeend', `
-      <div class="stats" style="grid-template-columns:repeat(3,1fr)">
+      <div class="stats">
+        <div class="stat sky"><div class="lbl">${ic('undo')} ยอดยกมา</div><div class="val">${money(B.opening)}</div><div class="sub">จากปี ${S.year - 1}${B.opening_manual ? ' (กำหนดเอง)' : ''}</div></div>
         <div class="stat mint"><div class="lbl">${ic('in')} รายรับ</div><div class="val">${money(sum(ai))}</div><div class="sub">${ai.length} ใบ</div></div>
         <div class="stat pink"><div class="lbl">${ic('ex')} รายจ่าย</div><div class="val">${money(sum(ae))}</div><div class="sub">${ae.length} ใบ</div></div>
-        <div class="stat lav"><div class="lbl">${ic('wallet')} คงเหลือ</div><div class="val">${money(sum(ai) - sum(ae))}</div><div class="sub">บาท</div></div>
+        <div class="stat lav"><div class="lbl">${ic('wallet')} คงเหลือยกไป</div><div class="val">${money(B.opening + sum(ai) - sum(ae))}</div><div class="sub">ไปปี ${S.year + 1}</div></div>
       </div>
+      <div class="card"><h3>${ic('undo').replace('<svg', '<svg style="width:18px;vertical-align:-3px"')} ยกยอดข้ามปี</h3>
+        <p class="small" style="margin-top:-4px">ยอดยกมา = คงเหลือปลายปีก่อน (ระบบคำนวณให้อัตโนมัติ)${isAdmin() ? ' · แอดมินกำหนดยอดยกมาเองได้ เช่น ปีแรกที่มีเงินเดิมอยู่ก่อนใช้ระบบ' : ''}</p>
+        <div class="table-wrap"><table class="tbl responsive"><thead><tr><th>ปี พ.ศ.</th><th class="num">ยอดยกมา</th><th class="num">รายรับ</th><th class="num">รายจ่าย</th><th class="num">คงเหลือยกไป</th>${isAdmin() ? '<th></th>' : ''}</tr></thead><tbody>
+        ${(bal || []).slice().reverse().map((b) => `<tr${b.year === S.year ? ' style="font-weight:600"' : ''}><td data-label="ปี พ.ศ.">${b.year}${b.year === S.year ? ' <span class="pill">ปีที่เลือก</span>' : ''}</td>
+          <td data-label="ยอดยกมา" class="num">${money(b.opening)}${b.opening_manual ? ' <span class="pill peach">กำหนดเอง</span>' : ''}</td>
+          <td data-label="รายรับ" class="num amt-in">${money(b.income)}</td><td data-label="รายจ่าย" class="num amt-ex">${money(b.expense)}</td>
+          <td data-label="คงเหลือยกไป" class="num"><b>${money(b.closing)}</b></td>
+          ${isAdmin() ? `<td class="acts"><button class="btn sm ghost" data-ob="${b.year}">${ic('edit')} ยอดยกมา</button>${b.opening_manual ? `<button class="btn sm soft" data-oa="${b.year}" title="กลับไปใช้ยอดที่ระบบคำนวณ (${money(b.auto_opening)})">อัตโนมัติ</button>` : ''}</td>` : ''}</tr>`).join('')}
+        </tbody></table></div></div>
       <div class="card"><h3>รายงานประจำปี ${S.year}</h3>
         <p class="small">รวมรายรับ รายจ่าย และสรุปยอด (ไม่นับรายการที่ยกเลิก)</p>
         <div style="display:flex;flex-wrap:wrap;gap:8px">
@@ -1292,20 +1308,37 @@
       let html = '';
       if (t === 'in') html = reportTableIn(inc, true);
       else if (t === 'ex') html = reportTableEx(exp, true);
-      else html = reportMonthly(ai, ae, true);
+      else html = reportMonthly(ai, ae, true, B.opening);
       $('#rpTable').innerHTML = html;
     };
     $$('[data-t]').forEach((b) => (b.onclick = () => drawTable(b.dataset.t)));
     drawTable('in');
 
-    $('#rpPrint').onclick = () => printHTML(reportHTML(inc, exp), 'size: A4 portrait; margin: 12mm');
+    $$('[data-ob]').forEach((b) => (b.onclick = async () => {
+      const y = +b.dataset.ob, cur = balOf(bal, y);
+      const v = await promptBox({ title: `ยอดยกมาต้นปี ${y}`, label: `จำนวนเงิน (บาท) · ระบบคำนวณได้ ${money(cur.auto_opening)} จากคงเหลือปี ${y - 1}`, value: cur.opening, type: 'number', ok: 'บันทึกยอดยกมา' });
+      if (v === null || v === '') return;
+      try { await api('setOpeningBalance', { year: y, amount: Number(v) }); toast(`ตั้งยอดยกมาปี ${y} แล้ว`, 'ok'); invalidate(); route(); }
+      catch (e) { toast(e.message, 'err'); }
+    }));
+    $$('[data-oa]').forEach((b) => (b.onclick = async () => {
+      const y = +b.dataset.oa;
+      if (!(await confirmBox({ title: 'ใช้ยอดยกมาอัตโนมัติ', html: `<p>ยกเลิกยอดที่กำหนดเองของปี ${y}<br>แล้วใช้คงเหลือปลายปี ${y - 1} ที่ระบบคำนวณ (<b>${money(balOf(bal, y).auto_opening)}</b> บาท)</p>`, icon: 'undo', tone: 'mint' }))) return;
+      try { await api('setOpeningBalance', { year: y, amount: null }); toast('ใช้ยอดอัตโนมัติแล้ว', 'ok'); invalidate(); route(); }
+      catch (e) { toast(e.message, 'err'); }
+    }));
+
+    $('#rpPrint').onclick = () => printHTML(reportHTML(inc, exp, B.opening), 'size: A4 portrait; margin: 12mm');
     const makeXls = async () => {
       const X = await lib('xlsx');
       const wb = X.utils.book_new();
       const rowsIn = inc.slice().reverse().map((r) => ({ 'เลขที่': r.receipt_no, 'วันที่': thDate(r.date), 'รหัสนักเรียน': r.student_id, 'ชื่อนักเรียน': r.student_name, 'ชั้น': r.grade, 'ห้อง': r.room, 'ผู้ปกครอง': r.parent_name, 'รายการ': r.item, 'จำนวนเงิน': Number(r.amount), 'วิธีชำระ': r.method, 'หมายเหตุ': r.note, 'จำนวนรูป': r.image_count, 'ลิงก์รูป': r.folder_url, 'ผู้บันทึก': r.recorded_by, 'สถานะ': active(r) ? 'ปกติ' : 'ยกเลิก' }));
       const rowsEx = exp.slice().reverse().map((r) => ({ 'เลขที่': r.receipt_no, 'วันที่': thDate(r.date), 'รายการ': r.item, 'ผู้รับเงิน': r.payee, 'หมวดหมู่': r.category, 'จำนวนเงิน': Number(r.amount), 'หมายเหตุ': r.note, 'จำนวนรูป': r.image_count, 'ลิงก์รูป': r.folder_url, 'ผู้บันทึก': r.recorded_by, 'สถานะ': active(r) ? 'ปกติ' : 'ยกเลิก' }));
-      const rowsSum = TH_M.map((mn, i) => { const a = sum(ai.filter((r) => month(r) === i + 1)), b = sum(ae.filter((r) => month(r) === i + 1)); return { 'เดือน': mn, 'รายรับ': a, 'รายจ่าย': b, 'คงเหลือ': a - b }; });
-      rowsSum.push({ 'เดือน': 'รวมทั้งปี', 'รายรับ': sum(ai), 'รายจ่าย': sum(ae), 'คงเหลือ': sum(ai) - sum(ae) });
+      let run = B.opening;
+      const rowsSum = [{ 'เดือน': `ยอดยกมาจากปี ${S.year - 1}`, 'รายรับ': '', 'รายจ่าย': '', 'คงเหลือสะสม': B.opening }];
+      TH_M.forEach((mn, i) => { const a = sum(ai.filter((r) => month(r) === i + 1)), b = sum(ae.filter((r) => month(r) === i + 1)); run += a - b; rowsSum.push({ 'เดือน': mn, 'รายรับ': a, 'รายจ่าย': b, 'คงเหลือสะสม': Math.round(run * 100) / 100 }); });
+      rowsSum.push({ 'เดือน': 'รวมทั้งปี', 'รายรับ': sum(ai), 'รายจ่าย': sum(ae), 'คงเหลือสะสม': '' });
+      rowsSum.push({ 'เดือน': `คงเหลือยกไปปี ${S.year + 1}`, 'รายรับ': '', 'รายจ่าย': '', 'คงเหลือสะสม': Math.round((B.opening + sum(ai) - sum(ae)) * 100) / 100 });
       X.utils.book_append_sheet(wb, X.utils.json_to_sheet(rowsSum), 'สรุป');
       X.utils.book_append_sheet(wb, X.utils.json_to_sheet(rowsIn.length ? rowsIn : [{ 'เลขที่': '' }]), 'รายรับ');
       X.utils.book_append_sheet(wb, X.utils.json_to_sheet(rowsEx.length ? rowsEx : [{ 'เลขที่': '' }]), 'รายจ่าย');
@@ -1331,19 +1364,20 @@
       ${list.map((r, i) => `<tr class="${active(r) ? '' : 'cancelled'}"><td data-label="ที่">${i + 1}</td><td data-label="เลขที่">${esc(r.receipt_no)}</td><td data-label="วันที่">${thDate(r.date, true)}</td><td data-label="รายการ">${esc(r.item)}${active(r) ? '' : ' (ยกเลิก)'}</td><td data-label="ผู้รับเงิน">${esc(r.payee)}</td><td data-label="หมวดหมู่">${esc(r.category)}</td><td data-label="จำนวนเงิน" class="num">${money(r.amount)}</td></tr>`).join('')}
       </tbody><tfoot><tr><td colspan="6" data-label="รวมรายจ่าย" style="text-align:right">รวมรายจ่าย (ไม่นับยกเลิก)</td><td class="num" data-label="ยอดรวม">${money(sum(list.filter(active)))}</td></tr></tfoot></table></div>`;
   }
-  function reportMonthly(ai, ae, screen) {
+  function reportMonthly(ai, ae, screen, opening = 0) {
     const month = (r) => Number(String(r.date).slice(5, 7));
-    let bal = 0;
+    let bal = opening;
     return `<div class="table-wrap"><table class="${screen ? 'tbl responsive' : ''}"><thead><tr><th>เดือน</th><th class="num">รายรับ</th><th class="num">รายจ่าย</th><th class="num">คงเหลือสะสม</th></tr></thead><tbody>
+      <tr style="background:#f1f8ff"><td data-label="">ยอดยกมาจากปี ${S.year - 1}</td><td data-label="รายรับ" class="num">-</td><td data-label="รายจ่าย" class="num">-</td><td data-label="คงเหลือสะสม" class="num"><b>${money(opening)}</b></td></tr>
       ${TH_M.map((mn, i) => { const a = sum(ai.filter((r) => month(r) === i + 1)), b = sum(ae.filter((r) => month(r) === i + 1)); bal += a - b; return `<tr><td data-label="เดือน">${mn}</td><td data-label="รายรับ" class="num">${money(a)}</td><td data-label="รายจ่าย" class="num">${money(b)}</td><td data-label="คงเหลือสะสม" class="num">${money(bal)}</td></tr>`; }).join('')}
-      </tbody><tfoot><tr><td data-label="">รวมทั้งปี</td><td class="num" data-label="รายรับ">${money(sum(ai))}</td><td class="num" data-label="รายจ่าย">${money(sum(ae))}</td><td class="num" data-label="คงเหลือ">${money(sum(ai) - sum(ae))}</td></tr></tfoot></table></div>`;
+      </tbody><tfoot><tr><td data-label="">รวมทั้งปี</td><td class="num" data-label="รายรับ">${money(sum(ai))}</td><td class="num" data-label="รายจ่าย">${money(sum(ae))}</td><td class="num" data-label="คงเหลือยกไป">${money(opening + sum(ai) - sum(ae))}</td></tr></tfoot></table></div>`;
   }
-  function reportHTML(inc, exp) {
+  function reportHTML(inc, exp, opening = 0) {
     const s = S.settings, ai = inc.filter(active), ae = exp.filter(active);
     return `<div class="report">
       <div class="rp-head"><img src="${esc(logo())}" alt=""><div><h1>รายงานรายรับ-รายจ่าย ประจำปี พ.ศ. ${S.year}</h1><div><b>${esc(s.camp_name || '')}</b> · ${esc(s.school_name || '')}</div><div>${esc(s.group_name || '')}</div></div></div>
-      <div class="sum"><div style="background:#d5f3e7">รายรับรวม<br><b>${money(sum(ai))}</b> บาท</div><div style="background:#fde0ea">รายจ่ายรวม<br><b>${money(sum(ae))}</b> บาท</div><div style="background:#e9e1fb">คงเหลือ<br><b>${money(sum(ai) - sum(ae))}</b> บาท</div></div>
-      <h2>สรุปรายเดือน</h2>${reportMonthly(ai, ae, false)}
+      <div class="sum"><div style="background:#dcefff">ยอดยกมาจากปี ${S.year - 1}<br><b>${money(opening)}</b> บาท</div><div style="background:#d5f3e7">รายรับรวม<br><b>${money(sum(ai))}</b> บาท</div><div style="background:#fde0ea">รายจ่ายรวม<br><b>${money(sum(ae))}</b> บาท</div><div style="background:#e9e1fb">คงเหลือยกไปปี ${S.year + 1}<br><b>${money(opening + sum(ai) - sum(ae))}</b> บาท</div></div>
+      <h2>สรุปรายเดือน</h2>${reportMonthly(ai, ae, false, opening)}
       <h2>รายละเอียดรายรับ</h2>${reportTableIn(inc, false)}
       <h2>รายละเอียดรายจ่าย</h2>${reportTableEx(exp, false)}
       <div class="signs"><div><div class="line"></div>ผู้จัดทำรายงาน</div><div><div class="line"></div>หัวหน้า${esc(s.group_name || 'กลุ่มบริหารงาน')}</div></div>
