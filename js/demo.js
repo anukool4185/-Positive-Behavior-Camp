@@ -1,6 +1,6 @@
 /* โหมดทดลอง: จำลองการทำงานของ Apps Script ในเบราว์เซอร์ (ข้อมูลเก็บใน localStorage ของเครื่องนี้) */
 (function () {
-  const KEY = 'ca_demo_db_v3';
+  const KEY = 'ca_demo_db_v4';
   const IMG = {}; // รูปเก็บในหน่วยความจำเท่านั้น
   const pad = (n, l) => String(n).padStart(l, '0');
   const now = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1, 2)}-${pad(d.getDate(), 2)} ${pad(d.getHours(), 2)}:${pad(d.getMinutes(), 2)}:${pad(d.getSeconds(), 2)}`; };
@@ -40,6 +40,9 @@
       ['ค่าอาหารกลางวัน 40 ชุด', 'ร้านป้าแดง', 'ค่าอาหาร', 1200, `${y}-${pad(new Date().getMonth() + 1, 2)}-03`],
       ['ป้ายไวนิลค่าย', 'ร้านพิมพ์ดี', 'วัสดุอุปกรณ์', 450, `${y}-${pad(new Date().getMonth() + 1, 2)}-04`],
     ].map((r, i) => ({ receipt_no: `EX-${y + 543}-${pad(i + 1, 4)}`, date: r[4], item: r[0], payee: r[1], category: r[2], amount: r[3], note: '', folder_id: '', folder_url: '', image_count: 0, recorded_by: 'สมชาย ใจดี', created_at: r[4] + ' 10:00:00', updated_at: '', status: 'active', cancel_reason: '' }));
+    // ข้อมูลปีที่แล้ว (สำหรับดูการยกยอด)
+    inc.unshift({ receipt_no: `IN-${y + 542}-0001`, date: `${y - 1}-11-10`, student_id: '10001', student_name: 'ด.ช.สมชาย ใจดี', grade: 'ม.1', room: '1', parent_name: 'นายสมศักดิ์ ใจดี', item: 'ค่าเข้าร่วมกิจกรรมค่ายปรับพฤติกรรม', amount: 3000, method: 'เงินสด', note: '', folder_id: '', folder_url: '', image_count: 0, recorded_by: 'ผู้ดูแลระบบ', created_at: `${y - 1}-11-10 09:00:00`, updated_at: '', status: 'active', cancel_reason: '' });
+    exp.unshift({ receipt_no: `EX-${y + 542}-0001`, date: `${y - 1}-11-20`, item: 'ค่าอาหารค่ายปีที่แล้ว', payee: 'ร้านป้าแดง', category: 'ค่าอาหาร', amount: 1800, note: '', folder_id: '', folder_url: '', image_count: 0, recorded_by: 'ผู้ดูแลระบบ', created_at: `${y - 1}-11-20 10:00:00`, updated_at: '', status: 'active', cancel_reason: '' });
     return {
       settings: { school_name: 'โรงเรียนตัวอย่างวิทยา', camp_name: 'ค่ายปรับพฤติกรรมนักเรียน', group_name: 'กลุ่มบริหารงานกิจการนักเรียน', address: '', logo_data: '', admin_user: 'admin', admin_pass: 'admin123' },
       students: st,
@@ -104,6 +107,7 @@
     bootstrap: (d, sess) => {
       const yrs = new Set([new Date().getFullYear() + 543]);
       db.income.concat(db.expense).forEach((r) => yrs.add(yearOf(r.receipt_no)));
+      Object.keys(db.settings.opening_balances || {}).forEach((y) => yrs.add(+y));
       const o = { user: sess, settings: pubSettings(), categories: db.categories.slice(), years: [...yrs].sort((a, b) => b - a) };
       if (sess.role !== 'viewer') {
         o.students = db.students.map(pub);
@@ -214,6 +218,26 @@
     if (!a || a.password !== d.old_password) err('รหัสผ่านเดิมไม่ถูกต้อง');
     a.password = d.new_password; return true;
   };
+  const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  R.balances = () => {
+    const ov = db.settings.opening_balances || {};
+    const inc = {}, exp = {};
+    db.income.forEach((r) => { if (r.status !== 'cancelled') { const y = yearOf(r.receipt_no); inc[y] = (inc[y] || 0) + Number(r.amount); } });
+    db.expense.forEach((r) => { if (r.status !== 'cancelled') { const y = yearOf(r.receipt_no); exp[y] = (exp[y] || 0) + Number(r.amount); } });
+    const ys = [].concat(Object.keys(inc), Object.keys(exp), Object.keys(ov)).map(Number).filter(Boolean); ys.push(new Date().getFullYear() + 543);
+    const out = []; let prev = 0;
+    for (let y = Math.min(...ys); y <= Math.max(...ys); y++) {
+      const manual = ov[y] !== undefined; const opening = r2(manual ? ov[y] : prev);
+      const i = r2(inc[y]), e = r2(exp[y]), closing = r2(opening + i - e);
+      out.push({ year: y, opening, opening_manual: manual, auto_opening: r2(prev), income: i, expense: e, closing }); prev = closing;
+    }
+    return out;
+  };
+  R.setOpeningBalance = (d) => {
+    db.settings.opening_balances = db.settings.opening_balances || {};
+    if (d.amount === null || d.amount === '' || d.amount === undefined) delete db.settings.opening_balances[d.year]; else db.settings.opening_balances[d.year] = r2(d.amount);
+    return R.balances();
+  };
   const EDIT = { updateIncome: 'income', cancelIncome: 'income', updateExpense: 'expense', cancelExpense: 'expense' };
   const STAFF = ['saveIncome', 'updateIncome', 'cancelIncome', 'saveExpense', 'updateExpense', 'cancelExpense', 'addImages', 'deleteImage', 'replaceImage', 'receiptsBatch'];
   R.cancelIncome = (d, s) => cancel('income', d, s);
@@ -242,7 +266,7 @@
         const editType = EDIT[action] || (/^(addImages|deleteImage|replaceImage)$/.test(action) ? (data.type === 'expense' ? 'expense' : 'income') : '');
         if (editType && sess.role === 'assistant' && !sess.perms[editType === 'expense' ? 'editExpense' : 'editIncome']) err('ยังไม่ได้รับสิทธิ์แก้ไข' + (editType === 'expense' ? 'รายจ่าย' : 'รายรับ') + ' (ติดต่อแอดมิน)');
         if (/^(listStudents|saveStudent|deleteStudent|importStudents|resetPhone|listParents|deleteParent)$/.test(action) && !(sess.role === 'admin' || sess.role === 'assistant')) err('เฉพาะแอดมินหรือผู้ช่วยแอดมิน');
-        if (/^(setRole|saveCategory|deleteCategory|saveSettings|uploadLogo|listAssistants|saveAssistant|deleteAssistant)$/.test(action) && sess.role !== 'admin') err('เฉพาะผู้ดูแลระบบ');
+        if (/^(setOpeningBalance|setRole|saveCategory|deleteCategory|saveSettings|uploadLogo|listAssistants|saveAssistant|deleteAssistant)$/.test(action) && sess.role !== 'admin') err('เฉพาะผู้ดูแลระบบ');
       }
       const out = fn(clone(data || {}), sess, token);
       save();
