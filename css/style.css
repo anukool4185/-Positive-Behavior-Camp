@@ -425,3 +425,13 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size
   display: flex; align-items: center; gap: 10px; background: #fff6cc; color: #6b5608; border-radius: 16px; padding: 10px 12px; box-shadow: 0 10px 30px rgba(60, 40, 120, .2); font-size: 14px; animation: pop .2s; }
 .update-bar > svg { width: 22px; height: 22px; flex: none; }
 .update-bar small { color: #8a7520; }
+.photo-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.photo-btns .btn svg { width: 16px; height: 16px; }
+.line-table td { vertical-align: top; padding: 6px 4px; }
+.line-table .rowno { padding-top: 14px; text-align: center; width: 30px; font-family: var(--font-h); color: var(--lav-d); font-weight: 600; }
+.exp-total { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin: 10px 0 16px; padding: 10px 14px; background: var(--pink); border-radius: 14px; color: #a33b5f; }
+.exp-total b { font-family: var(--font-h); font-size: 20px; }
+.lines-mini { margin: 4px 0 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
+.receipt.compact { font-size: 10pt; }
+.receipt.compact td, .receipt.compact th { padding: 1mm 2mm; }
+.receipt.compact .r-sign .line { margin-top: 7mm; }
