@@ -1,0 +1,1617 @@
+/* ระบบบัญชีรายรับ-รายจ่าย ค่ายปรับพฤติกรรมนักเรียน */
+(() => {
+  'use strict';
+
+  // ================= Config & State =================
+  const API_URL = ((window.CONFIG && window.CONFIG.API_URL) || '').trim();
+  const DEMO = !API_URL || /[?&]demo=1/.test(location.search);
+  const LS = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+    del(k) { try { localStorage.removeItem(k); } catch (e) {} },
+  };
+  const S = {
+    token: LS.get('ca_token') || '',
+    user: null, settings: {}, categories: [], years: [], year: 0,
+    students: [], parentsByStudent: {}, myStudents: [], cache: {},
+  };
+  const DEFAULT_LOGO = 'img/logo.png';
+  const METHODS = ['เงินสด', 'โอนเงิน', 'อื่นๆ'];
+
+  // ================= Helpers =================
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  const esc = (s) => String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const money = (n) => Number(n || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const sum = (arr, k = 'amount') => arr.reduce((a, b) => a + (Number(b[k]) || 0), 0);
+  const active = (r) => r.status !== 'cancelled';
+  const curBE = () => new Date().getFullYear() + 543;
+  const isStaff = () => S.user && (S.user.role === 'staff' || S.user.role === 'admin');
+  const isAdmin = () => S.user && S.user.role === 'admin';
+  const logo = () => S.settings.logo_data || DEFAULT_LOGO;
+  const TH_M = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+  const TH_MS = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+
+  function todayISO() {
+    const d = new Date();
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  }
+  function thDate(d, short) {
+    if (!d) return '-';
+    const p = String(d).slice(0, 10).split('-').map(Number);
+    if (!p[0] || !p[1]) return esc(d);
+    return short ? `${p[2]} ${TH_MS[p[1] - 1]} ${String(p[0] + 543).slice(-2)}` : `${p[2]} ${TH_M[p[1] - 1]} ${p[0] + 543}`;
+  }
+  function normPhone(p) {
+    let s = String(p || '').replace(/\D/g, '');
+    if (s.length === 9 && s[0] !== '0') s = '0' + s;
+    return s;
+  }
+  function fmtPhone(p) {
+    const s = normPhone(p);
+    if (s.length === 10) return `${s.slice(0, 3)}-${s.slice(3, 6)}-${s.slice(6)}`;
+    if (s.length === 9) return `${s.slice(0, 2)}-${s.slice(2, 5)}-${s.slice(5)}`;
+    return s;
+  }
+  function classOf(o) { return [o.grade, o.room].filter(Boolean).join('/'); }
+
+  function bahtText(num) {
+    const N = ['ศูนย์', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า'];
+    const U = ['', 'สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน'];
+    function readInt(str) {
+      str = String(str).replace(/^0+/, '');
+      if (!str) return '';
+      if (str.length > 6) return readInt(str.slice(0, -6)) + 'ล้าน' + readInt(str.slice(-6));
+      let out = '';
+      const len = str.length;
+      for (let i = 0; i < len; i++) {
+        const d = +str[i], pos = len - i - 1;
+        if (d === 0) continue;
+        if (pos === 0 && d === 1 && len > 1) out += 'เอ็ด';
+        else if (pos === 1 && d === 2) out += 'ยี่';
+        else if (pos === 1 && d === 1) out += '';
+        else out += N[d];
+        out += U[pos];
+      }
+      return out;
+    }
+    const v = Math.round(Math.abs(Number(num) || 0) * 100);
+    const baht = Math.floor(v / 100), st = v % 100;
+    if (!baht && !st) return 'ศูนย์บาทถ้วน';
+    let s = '';
+    if (baht) s += readInt(String(baht)) + 'บาท';
+    s += st ? readInt(String(st)) + 'สตางค์' : 'ถ้วน';
+    return s;
+  }
+
+  // ================= Icons =================
+  const ICONS = {
+    home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+    in: '<circle cx="12" cy="12" r="9"/><path d="M12 7v10M7.5 12.5 12 17l4.5-4.5"/>',
+    ex: '<circle cx="12" cy="12" r="9"/><path d="M12 17V7M7.5 11.5 12 7l4.5 4.5"/>',
+    receipt: '<path d="M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h4"/>',
+    report: '<path d="M4 20V11M10 20V5M16 20v-7M21 20H3"/>',
+    users: '<circle cx="9" cy="8" r="4"/><path d="M2 21c0-4 3-6 7-6s7 2 7 6"/><path d="M16 4a4 4 0 0 1 0 8M22 21c0-3-2-5-4-5.5"/>',
+    parent: '<circle cx="8" cy="7" r="3.5"/><circle cx="17" cy="10" r="2.5"/><path d="M2 21c0-3.5 2.5-6 6-6s6 2.5 6 6M14.5 21c0-2 1.2-4.5 2.5-4.5s4 1.5 4 4.5"/>',
+    tag: '<path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="8" cy="8" r="1.5"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
+    logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+    print: '<path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6z"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+    share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>',
+    image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>',
+    edit: '<path d="M12 20h9M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4z"/>',
+    trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
+    x: '<path d="M18 6 6 18M6 6l12 12"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
+    upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>',
+    eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z"/><circle cx="12" cy="12" r="3"/>',
+    wallet: '<path d="M20 7H5a2 2 0 0 1 0-4h13v4"/><path d="M3 5v14a2 2 0 0 0 2 2h15V7"/><circle cx="16" cy="14" r="1.5"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-7 8-7s8 3 8 7"/>',
+    key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M16 7l3 3M14 9l2 2"/>',
+    file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+    refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>',
+    alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/>',
+    ban: '<circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/>',
+    undo: '<path d="M3 7v6h6"/><path d="M3 13a9 9 0 1 0 3-7.7L3 7"/>',
+    swap: '<path d="M17 3l4 4-4 4M3 7h18M7 21l-4-4 4-4M21 17H3"/>',
+    phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/>',
+  };
+  const ic = (n, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n] || ''}</svg>`;
+
+  // ================= API =================
+  async function api(action, data = {}) {
+    if (DEMO) {
+      try { return await window.DemoAPI.call(action, data, S.token); }
+      catch (e) { if (e.message === 'SESSION_EXPIRED') { sessionExpired(); throw new Error('หมดเวลาการใช้งาน'); } throw e; }
+    }
+    let res;
+    try {
+      res = await fetch(API_URL, {
+        method: 'POST', redirect: 'follow',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action, token: S.token, data }),
+      });
+    } catch (e) {
+      throw new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ กรุณาตรวจสอบอินเทอร์เน็ต');
+    }
+    let j;
+    try { j = await res.json(); } catch (e) { throw new Error('เซิร์ฟเวอร์ตอบกลับไม่ถูกต้อง (ตรวจสอบการ Deploy Apps Script)'); }
+    if (!j.ok) {
+      if (j.error === 'SESSION_EXPIRED') { sessionExpired(); throw new Error('หมดเวลาการใช้งาน'); }
+      throw new Error(j.error || 'เกิดข้อผิดพลาด');
+    }
+    return j.data;
+  }
+  function sessionExpired() {
+    if (!S.user) return;
+    toast('หมดเวลาการใช้งาน กรุณาเข้าสู่ระบบใหม่', 'err');
+    clearSession();
+    renderLogin();
+  }
+  function setToken(t) { S.token = t || ''; if (t) LS.set('ca_token', t); else LS.del('ca_token'); }
+  function clearSession() { setToken(''); S.user = null; S.cache = {}; }
+
+  // ================= UI primitives =================
+  function toast(msg, type = '') {
+    const el = document.createElement('div');
+    el.className = 'toast ' + type;
+    el.innerHTML = (type === 'ok' ? ic('check') : type === 'err' ? ic('alert') : '') + `<span>${esc(msg)}</span>`;
+    el.querySelectorAll('svg').forEach((s) => { s.style.width = '18px'; s.style.height = '18px'; });
+    $('#toastRoot').appendChild(el);
+    setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; }, 3200);
+    setTimeout(() => el.remove(), 3600);
+  }
+
+  const OPEN_MODALS = [];
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || ddState) return;
+    const top = OPEN_MODALS[OPEN_MODALS.length - 1];
+    if (top && top.dismissable) top.close();
+  });
+  function closeAllModals() { OPEN_MODALS.slice().reverse().forEach((m) => { if (m.dismissable) m.close(); }); }
+  function modal({ title, body = '', footer = '', size = '', onClose, dismissable = true }) {
+    const bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    bg.innerHTML = `<div class="modal ${size}" role="dialog" aria-modal="true">
+      <div class="modal-h"><h3>${title}</h3><button class="btn icon ghost" data-x aria-label="ปิด">${ic('x')}</button></div>
+      <div class="modal-b"></div>
+      ${footer !== null ? '<div class="modal-f"></div>' : ''}</div>`;
+    const b = $('.modal-b', bg), f = $('.modal-f', bg);
+    if (typeof body === 'string') b.innerHTML = body; else b.appendChild(body);
+    if (f) { if (typeof footer === 'string') f.innerHTML = footer; else f.appendChild(footer); if (!footer) f.remove(); }
+    let closed = false;
+    const close = () => {
+      if (closed) return; closed = true;
+      OPEN_MODALS.splice(OPEN_MODALS.indexOf(entry), 1);
+      bg.remove(); hideDD();
+      if (!$('.modal-bg')) document.body.style.overflow = '';
+      onClose && onClose();
+    };
+    const entry = { close, dismissable, bg };
+    OPEN_MODALS.push(entry);
+    $('[data-x]', bg).onclick = () => close();
+    if (dismissable) bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
+    $('#modalRoot').appendChild(bg);
+    document.body.style.overflow = 'hidden';
+    return { el: bg, body: b, foot: f, close };
+  }
+
+  function confirmBox({ title = 'ยืนยัน', html = '', ok = 'ยืนยัน', cancel = 'ยกเลิก', icon = 'alert', tone = '' }) {
+    return new Promise((resolve) => {
+      let done = false;
+      const m = modal({
+        title, size: '',
+        body: `<div class="confirm-box"><div class="big-ico" style="${tone === 'pink' ? 'background:var(--pink);color:var(--pink-d)' : tone === 'mint' ? 'background:var(--mint);color:var(--mint-d)' : ''}">${ic(icon)}</div>${html}</div>`,
+        footer: `<button class="btn ghost" data-no>${cancel}</button><button class="btn ${tone}" data-ok>${ok}</button>`,
+        onClose: () => { if (!done) resolve(false); },
+      });
+      $('[data-no]', m.el).onclick = () => { done = true; m.close(); resolve(false); };
+      $('[data-ok]', m.el).onclick = () => { done = true; m.close(); resolve(true); };
+    });
+  }
+
+  function promptBox({ title, label, value = '', ok = 'บันทึก', type = 'text', textarea = false }) {
+    return new Promise((resolve) => {
+      let done = false;
+      const m = modal({
+        title,
+        body: `<div class="field"><label>${label}</label>${textarea ? `<textarea class="input" id="pv">${esc(value)}</textarea>` : `<input class="input" id="pv" type="${type}" value="${esc(value)}">`}</div>`,
+        footer: `<button class="btn ghost" data-no>ยกเลิก</button><button class="btn" data-ok>${ok}</button>`,
+        onClose: () => { if (!done) resolve(null); },
+      });
+      const inp = $('#pv', m.el);
+      setTimeout(() => inp.focus(), 50);
+      $('[data-no]', m.el).onclick = () => { done = true; m.close(); resolve(null); };
+      $('[data-ok]', m.el).onclick = () => { done = true; const v = inp.value; m.close(); resolve(v); };
+    });
+  }
+
+  async function busy(btn, fn) {
+    if (!btn) return fn();
+    const old = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner" style="width:18px;height:18px;border-width:3px;border-color:rgba(255,255,255,.4);border-top-color:currentColor"></span> กำลังดำเนินการ...`;
+    try { return await fn(); }
+    catch (e) { toast(e.message || String(e), 'err'); throw e; }
+    finally { btn.disabled = false; btn.innerHTML = old; }
+  }
+  const quiet = (p) => p.catch(() => {});
+
+  // ================= Libraries (lazy) =================
+  const LIBS = {
+    xlsx: ['js/vendor/xlsx.full.min.js', () => window.XLSX],
+    h2c: ['js/vendor/html2canvas.min.js', () => window.html2canvas],
+    pdf: ['js/vendor/jspdf.umd.min.js', () => window.jspdf],
+  };
+  const libLoading = {};
+  function lib(name) {
+    const [src, get] = LIBS[name];
+    if (get()) return Promise.resolve(get());
+    if (!libLoading[name]) {
+      libLoading[name] = new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = src; s.onload = () => res(get()); s.onerror = () => rej(new Error('โหลดไฟล์ระบบไม่สำเร็จ: ' + src));
+        document.head.appendChild(s);
+      });
+    }
+    return libLoading[name];
+  }
+
+  // ================= Images =================
+  function compressImage(file, max = 1600, q = 0.82) {
+    return new Promise((resolve, reject) => {
+      if (!/^image\//.test(file.type) && !/\.(jpe?g|png|gif|webp|heic|heif|bmp)$/i.test(file.name)) {
+        reject(new Error('รองรับเฉพาะไฟล์รูปภาพ: ' + file.name)); return;
+      }
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        resolve(c.toDataURL('image/jpeg', q));
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('อ่านไฟล์รูปไม่ได้: ' + file.name)); };
+      img.src = url;
+    });
+  }
+  async function filesToDataUrls(fileList) {
+    const out = [];
+    for (const f of Array.from(fileList)) out.push(await compressImage(f));
+    return out;
+  }
+  function imagesLoaded(root) {
+    const imgs = $$('img', root);
+    return Promise.all(imgs.map((i) => (i.complete ? 1 : new Promise((r) => { i.onload = i.onerror = r; }))));
+  }
+
+  // ================= Downloads / share / print =================
+  function downloadBlob(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+  }
+  async function shareBlob(blob, name, title) {
+    const file = new File([blob], name, { type: blob.type });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title, text: title }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    downloadBlob(blob, name);
+    toast('อุปกรณ์นี้ไม่รองรับการแชร์ไฟล์ จึงดาวน์โหลดไฟล์ให้แทน');
+  }
+  async function printHTML(html, page) {
+    const pa = $('#printArea');
+    pa.innerHTML = `<style>@page{${page}}</style>` + html;
+    await imagesLoaded(pa);
+    if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    await sleep(150);
+    window.print();
+    const clear = () => { pa.innerHTML = ''; window.removeEventListener('afterprint', clear); };
+    window.addEventListener('afterprint', clear);
+  }
+
+  // ================= QR & Receipt =================
+  function qrDataUrl(text) {
+    try { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createDataURL(5, 2); }
+    catch (e) { return ''; }
+  }
+
+  function receiptHTML(type, r) {
+    const s = S.settings;
+    const isIn = type === 'income';
+    const qr = r.folder_url ? qrDataUrl(r.folder_url) : '';
+    const n = Number(r.image_count) || 0;
+    const box = isIn
+      ? `<div><span class="k">ได้รับเงินจาก</span> <b>${esc(r.parent_name || '-')}</b> <span style="color:#888">(ผู้ปกครอง)</span></div>
+         <div><span class="k">ชื่อนักเรียน</span> <b>${esc(r.student_name)}</b></div>
+         <div><span class="k">รหัสนักเรียน</span> ${esc(r.student_id)} &nbsp; <span class="k" style="min-width:0">ชั้น</span> ${esc(classOf(r) || '-')}</div>`
+      : `<div><span class="k">จ่ายให้</span> <b>${esc(r.payee || '-')}</b></div>
+         <div><span class="k">หมวดหมู่</span> ${esc(r.category || '-')}</div>`;
+    const signs = isIn
+      ? `<div class="r-sign"><div class="line">( ${esc(r.parent_name || '..............................')} )</div>ผู้จ่ายเงิน</div>
+         <div class="r-sign"><div class="line">( ${esc(r.recorded_by || '..............................')} )</div>ผู้รับเงิน</div>`
+      : `<div class="r-sign"><div class="line">( ${esc(r.payee || '..............................')} )</div>ผู้รับเงิน</div>
+         <div class="r-sign"><div class="line">( ${esc(r.recorded_by || '..............................')} )</div>ผู้จ่ายเงิน</div>`;
+    return `<div class="receipt">
+      ${r.status === 'cancelled' ? '<div class="r-stamp">ยกเลิก</div>' : ''}
+      <div class="r-head">
+        <img src="${esc(logo())}" alt="">
+        <div class="t">
+          <div class="r-title">${isIn ? 'ใบเสร็จรับเงิน' : 'ใบสำคัญจ่าย'}</div>
+          <div class="r-org"><b>${esc(s.school_name || '')}</b><br>${esc(s.camp_name || '')}<br>${esc(s.group_name || '')}${s.address ? '<br>' + esc(s.address) : ''}</div>
+        </div>
+        <div style="width:22mm;flex:none"></div>
+      </div>
+      <div class="r-meta"><div>เลขที่ <b class="no">${esc(r.receipt_no)}</b></div><div>วันที่ <b>${thDate(r.date)}</b></div></div>
+      <div class="r-box">${box}</div>
+      <table>
+        <thead><tr><th style="width:12mm">ลำดับ</th><th>รายการ</th><th class="r-num" style="width:32mm">จำนวนเงิน (บาท)</th></tr></thead>
+        <tbody><tr><td style="text-align:center">1</td><td>${esc(r.item)}</td><td class="r-num">${money(r.amount)}</td></tr></tbody>
+        <tfoot><tr class="r-total"><td colspan="2" style="text-align:right">รวมเงินทั้งสิ้น</td><td class="r-num">${money(r.amount)}</td></tr></tfoot>
+      </table>
+      <div class="r-words">( ${bahtText(r.amount)} )</div>
+      <div class="r-note">${isIn ? `ชำระโดย: <b>${esc(r.method || '-')}</b>` : ''}${r.note ? `${isIn ? ' &nbsp;·&nbsp; ' : ''}หมายเหตุ: ${esc(r.note)}` : ''}</div>
+      <div class="r-foot">
+        <div class="r-qr">${qr ? `<img src="${qr}" alt="QR">สแกนดูหลักฐาน<br>รูปแนบ ${n} รูป` : '<div class="noimg">ไม่มีรูป</div>ไม่มีรูปแนบ'}</div>
+        <div class="r-signs">${signs}</div>
+      </div>
+      <div class="r-printed">ออกโดยระบบบัญชี${esc(s.camp_name || 'ค่าย')} · บันทึกเมื่อ ${esc(r.created_at || '')}</div>
+    </div>`;
+  }
+
+  function fitReceipt(view) {
+    if (!view) return;
+    const sc = $('.receipt-scale', view);
+    const rc = sc && sc.firstElementChild;
+    if (!rc) return;
+    sc.style.transform = 'none'; sc.style.height = 'auto'; sc.style.width = 'auto';
+    const w = rc.offsetWidth, h = rc.offsetHeight;
+    const avail = view.clientWidth - 28;
+    const k = Math.min(1, avail / w);
+    sc.style.width = w + 'px';
+    sc.style.height = h * k + 'px';
+    sc.style.transform = `scale(${k})`;
+    sc.style.marginLeft = Math.max(0, (avail - w * k) / 2) + 'px';
+  }
+  window.addEventListener('resize', () => $$('.receipt-view').forEach(fitReceipt));
+
+  async function receiptsPdf(items, onProgress) {
+    const [h2c, jsp] = await Promise.all([lib('h2c'), lib('pdf')]);
+    if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    const pdf = new jsp.jsPDF({ unit: 'mm', format: 'a5', orientation: 'portrait', compress: true });
+    const ra = $('#renderArea');
+    ra.classList.add('on');
+    try {
+      for (let i = 0; i < items.length; i++) {
+        ra.innerHTML = receiptHTML(items[i].type, items[i].r);
+        await imagesLoaded(ra);
+        const canvas = await h2c(ra.firstElementChild, { scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false });
+        const img = canvas.toDataURL('image/jpeg', 0.92);
+        if (i) pdf.addPage('a5', 'portrait');
+        let w = 148, h = (148 * canvas.height) / canvas.width;
+        if (h > 210) { w = (w * 210) / h; h = 210; }
+        pdf.addImage(img, 'JPEG', (148 - w) / 2, 0, w, h);
+        onProgress && onProgress(i + 1, items.length);
+        await sleep(10);
+      }
+    } finally { ra.classList.remove('on'); ra.innerHTML = ''; }
+    return pdf;
+  }
+
+  function progressModal(title) {
+    const m = modal({ title, body: `<div class="small" id="pgText">กำลังเตรียม...</div><div class="progress"><div id="pgBar"></div></div>`, footer: null, dismissable: false });
+    $('[data-x]', m.el).style.display = 'none';
+    return {
+      set(i, n, text) { $('#pgBar', m.el).style.width = (n ? (i / n) * 100 : 0) + '%'; $('#pgText', m.el).textContent = text || `${i} / ${n}`; },
+      close: m.close,
+    };
+  }
+
+  async function exportReceipts(items, filename, mode) {
+    if (!items.length) { toast('ไม่มีใบเสร็จ', 'err'); return; }
+    if (mode === 'print') {
+      await printHTML(items.map((x) => receiptHTML(x.type, x.r)).join(''), 'size: A5 portrait; margin: 0');
+      return;
+    }
+    const pg = items.length > 1 ? progressModal('กำลังสร้างไฟล์ PDF') : null;
+    try {
+      const pdf = await receiptsPdf(items, (i, n) => pg && pg.set(i, n, `สร้างใบเสร็จ ${i} / ${n}`));
+      const blob = pdf.output('blob');
+      if (mode === 'share') await shareBlob(blob, filename, filename.replace('.pdf', ''));
+      else downloadBlob(blob, filename);
+    } catch (e) { toast(e.message, 'err'); }
+    finally { pg && pg.close(); }
+  }
+
+  // ================= Boot =================
+  async function boot() {
+    try { const info = await api('publicInfo'); S.settings = info.settings || {}; }
+    catch (e) { S.bootError = e.message; }
+    if (S.token) {
+      try { await loadBootstrap(); renderShell(); route(); return; }
+      catch (e) { clearSession(); }
+    }
+    renderLogin();
+  }
+
+  async function loadBootstrap() {
+    const b = await api('bootstrap');
+    S.user = b.user;
+    S.settings = b.settings || S.settings;
+    S.categories = b.categories || [];
+    S.years = b.years && b.years.length ? b.years : [curBE()];
+    if (S.years.indexOf(curBE()) < 0) S.years.unshift(curBE());
+    if (!S.year) S.year = S.years[0];
+    S.students = b.students || [];
+    S.parentsByStudent = b.parentsByStudent || {};
+    S.myStudents = b.myStudents || [];
+    document.title = `บัญชี${S.settings.camp_name || 'ค่าย'}`;
+  }
+
+  // ================= Login =================
+  function renderLogin(tab = 'login') {
+    const s = S.settings;
+    $('#app').innerHTML = `<div class="login-wrap"><div class="login-card">
+      <div class="login-head">
+        <img src="${esc(logo())}" alt="โลโก้">
+        <h1>${esc(s.camp_name || 'ค่ายปรับพฤติกรรมนักเรียน')}</h1>
+        <p>${esc(s.school_name || '')}</p>
+        <p style="margin-top:2px">ระบบบัญชีรายรับ-รายจ่าย</p>
+      </div>
+      ${DEMO ? `<div class="demo-banner"><b>โหมดทดลอง</b> (ยังไม่ได้ใส่ API_URL) ข้อมูลเก็บในเครื่องนี้เท่านั้น<br>
+        แอดมิน: <b>admin / admin123</b><br>ผู้บันทึก: <b>10001 / 0812345678</b> · นักเรียน: <b>10002 / 0898765432</b><br>
+        ผู้ปกครอง: <b>10002 / 0811111111</b> · เข้าครั้งแรก: <b>10003</b> + เบอร์ใดก็ได้</div>` : ''}
+      ${S.bootError ? `<div class="demo-banner" style="background:var(--pink);color:var(--pink-d)">${esc(S.bootError)}</div>` : ''}
+      <div class="tabs">
+        <button class="tab ${tab === 'login' ? 'active' : ''}" data-tab="login">นักเรียน / ผู้ปกครอง</button>
+        <button class="tab ${tab === 'register' ? 'active' : ''}" data-tab="register">ลงทะเบียนผู้ปกครอง</button>
+        <button class="tab ${tab === 'admin' ? 'active' : ''}" data-tab="admin">แอดมิน</button>
+      </div>
+      <div id="loginBody"></div>
+    </div></div>`;
+    $$('.tab').forEach((t) => (t.onclick = () => renderLogin(t.dataset.tab)));
+    const body = $('#loginBody');
+
+    if (tab === 'login') {
+      body.innerHTML = `<form id="fLogin" autocomplete="on">
+        <div class="field"><label>รหัสนักเรียน</label><input class="input" name="sid" id="lSid" inputmode="numeric" autocomplete="username" required placeholder="กรอกรหัสนักเรียน"></div>
+        <div class="field"><label>รหัสผ่าน (เบอร์โทรศัพท์)</label><input class="input" name="phone" id="lPhone" type="password" inputmode="tel" autocomplete="current-password" required placeholder="0xxxxxxxxx">
+          <span class="hint">นักเรียนใช้เบอร์ของนักเรียน · ผู้ปกครองใช้เบอร์ที่ลงทะเบียนไว้ · เข้าครั้งแรกให้กรอกเบอร์ของตนเองเพื่อตั้งเป็นรหัสผ่าน</span></div>
+        <button class="btn block" type="submit">${ic('key')} เข้าสู่ระบบ</button></form>`;
+      $('#fLogin').onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = $('button[type=submit]', e.target);
+        const sid = $('#lSid').value.trim(), phone = normPhone($('#lPhone').value);
+        await quiet(busy(btn, async () => {
+          const r = await api('login', { student_id: sid, phone });
+          if (r.needConfirm) {
+            const st = r.student;
+            const ok = await confirmBox({
+              title: 'ยืนยันข้อมูลเข้าใช้งานครั้งแรก', icon: 'user', tone: 'mint', ok: 'ใช่ บันทึกเลย', cancel: 'ไม่ใช่ กรอกใหม่',
+              html: `<p>กรุณาตรวจสอบว่าชื่อและเบอร์โทรถูกต้อง<br>เบอร์นี้จะใช้เป็นรหัสผ่านของคุณ</p>
+                <div class="info">ชื่อ: <b>${esc(st.name)}</b><br>รหัสนักเรียน: <b>${esc(st.student_id)}</b><br>ชั้น: <b>${esc(classOf(st) || '-')}</b><br>เบอร์โทร (รหัสผ่าน): <b>${esc(fmtPhone(r.phone))}</b></div>`,
+            });
+            if (!ok) {
+              $('#lSid').value = ''; $('#lPhone').value = ''; $('#lSid').focus();
+              return;
+            }
+            const r2 = await api('confirmStudentPhone', { student_id: st.student_id, phone: r.phone });
+            await afterLogin(r2, 'บันทึกเบอร์โทรเรียบร้อย ยินดีต้อนรับ');
+            return;
+          }
+          await afterLogin(r);
+        }));
+      };
+    }
+
+    if (tab === 'register') {
+      body.innerHTML = `<form id="fReg">
+        <div class="grid2">
+          <div class="field"><label>ชื่อผู้ปกครอง</label><input class="input" id="rFn" required></div>
+          <div class="field"><label>นามสกุล</label><input class="input" id="rLn" required></div>
+        </div>
+        <div class="field"><label>เบอร์โทรศัพท์ (ใช้เป็นรหัสผ่าน)</label><input class="input" id="rPh" inputmode="tel" required placeholder="0xxxxxxxxx"></div>
+        <div class="field"><label>รหัสนักเรียนที่ดูแล</label><input class="input" id="rSid" inputmode="numeric" required>
+          <span class="hint">มีบุตรหลานหลายคน? ลงทะเบียนซ้ำด้วยเบอร์เดิมเพื่อเพิ่มนักเรียน หรือเพิ่มภายหลังในเมนูใบเสร็จ</span></div>
+        <button class="btn mint block" type="submit">${ic('check')} ลงทะเบียน</button></form>`;
+      $('#fReg').onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = $('button[type=submit]', e.target);
+        const d = { first_name: $('#rFn').value.trim(), last_name: $('#rLn').value.trim(), phone: normPhone($('#rPh').value), student_id: $('#rSid').value.trim() };
+        if (d.phone.length < 9 || d.phone.length > 10) { toast('เบอร์โทรไม่ถูกต้อง', 'err'); return; }
+        await quiet(busy(btn, async () => {
+          const st = await api('lookupStudent', { student_id: d.student_id });
+          const ok = await confirmBox({
+            title: 'ยืนยันนักเรียนในความดูแล', icon: 'parent', tone: 'mint', ok: 'ใช่ ลงทะเบียน', cancel: 'ไม่ใช่ เปลี่ยนรหัส',
+            html: `<p>นักเรียนเจ้าของรหัสนี้ใช่ผู้ที่ท่านดูแลอยู่หรือไม่?</p>
+              <div class="info">ชื่อนักเรียน: <b>${esc(st.name)}</b><br>รหัสนักเรียน: <b>${esc(st.student_id)}</b><br>ชั้น: <b>${esc(classOf(st) || '-')}</b></div>`,
+          });
+          if (!ok) { $('#rSid').value = ''; $('#rSid').focus(); return; }
+          const r = await api('registerParent', d);
+          await afterLogin(r, 'ลงทะเบียนสำเร็จ');
+        }));
+      };
+    }
+
+    if (tab === 'admin') {
+      body.innerHTML = `<form id="fAdm">
+        <div class="field"><label>ชื่อผู้ใช้</label><input class="input" id="aU" autocomplete="username" required></div>
+        <div class="field"><label>รหัสผ่าน</label><input class="input" id="aP" type="password" autocomplete="current-password" required></div>
+        <button class="btn pink block" type="submit">${ic('key')} เข้าสู่ระบบผู้ดูแล</button></form>`;
+      $('#fAdm').onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = $('button[type=submit]', e.target);
+        await quiet(busy(btn, async () => afterLogin(await api('adminLogin', { username: $('#aU').value, password: $('#aP').value }))));
+      };
+    }
+  }
+
+  async function afterLogin(r, msg) {
+    setToken(r.token);
+    await loadBootstrap();
+    renderShell();
+    if (location.hash !== '#/dashboard') location.hash = '#/dashboard'; // hashchange จะเรียก route เอง
+    else route();
+    toast(msg || `ยินดีต้อนรับ ${S.user.name}`, 'ok');
+  }
+
+  async function doLogout() {
+    const ok = await confirmBox({ title: 'ออกจากระบบ', html: '<p>ต้องการออกจากระบบใช่หรือไม่?</p>', ok: 'ออกจากระบบ', icon: 'logout', tone: 'pink' });
+    if (!ok) return;
+    quiet(api('logout'));
+    clearSession();
+    location.hash = '';
+    renderLogin();
+  }
+
+  // ================= Shell & routing =================
+  function navItems() {
+    const u = S.user, items = [['dashboard', 'home', 'ภาพรวม'], ['income', 'in', 'รายรับ'], ['expense', 'ex', 'รายจ่าย']];
+    if (u.type !== 'admin') items.push(['my', 'receipt', u.type === 'parent' ? 'ใบเสร็จบุตรหลาน' : 'ใบเสร็จของฉัน']);
+    if (isStaff()) items.push(['reports', 'report', 'รายงาน & ใบเสร็จ']);
+    if (isAdmin()) items.push('ผู้ดูแลระบบ', ['students', 'users', 'ฐานข้อมูลนักเรียน'], ['parents', 'parent', 'ผู้ปกครอง'], ['categories', 'tag', 'หมวดหมู่รายจ่าย'], ['settings', 'settings', 'ตั้งค่าระบบ']);
+    return items;
+  }
+  function roleLabel() {
+    const u = S.user;
+    if (u.role === 'admin') return '<span class="role-badge admin">ผู้ดูแลระบบ</span>';
+    if (u.role === 'staff') return '<span class="role-badge staff">ผู้บันทึก</span>';
+    return `<span class="role-badge">${u.type === 'parent' ? 'ผู้ปกครอง' : 'นักเรียน'} · ดูอย่างเดียว</span>`;
+  }
+
+  function renderShell() {
+    const s = S.settings, u = S.user;
+    $('#app').innerHTML = `<div class="shell" id="shell">
+      <aside class="sidebar">
+        <div class="brand"><img src="${esc(logo())}" alt=""><div><b>${esc(s.camp_name || 'ค่ายปรับพฤติกรรม')}</b><small>${esc(s.school_name || '')}</small></div></div>
+        <nav class="nav">${navItems().map((it) => (typeof it === 'string' ? `<div class="sep">${it}</div>` : `<a href="#/${it[0]}" data-page="${it[0]}">${ic(it[1])}<span>${it[2]}</span></a>`)).join('')}</nav>
+        <div class="user-box">
+          <div class="avatar">${esc((u.name || '?').trim().charAt(0))}</div>
+          <div class="meta"><b>${esc(u.name)}</b>${roleLabel()}</div>
+          <button class="btn icon ghost" id="btnLogout" title="ออกจากระบบ">${ic('logout')}</button>
+        </div>
+      </aside>
+      <div class="scrim" id="scrim"></div>
+      <div style="min-width:0">
+        <header class="topbar"><button class="btn icon ghost" id="btnMenu" aria-label="เมนู">${ic('menu')}</button><img src="${esc(logo())}" alt=""><b>${esc(s.camp_name || '')}</b></header>
+        <main class="main" id="main"></main>
+      </div></div>`;
+    $('#btnLogout').onclick = doLogout;
+    $('#btnMenu').onclick = () => $('#shell').classList.add('nav-open');
+    $('#scrim').onclick = () => $('#shell').classList.remove('nav-open');
+    $$('.nav a').forEach((a) => (a.onclick = () => $('#shell').classList.remove('nav-open')));
+  }
+
+  const PAGES = {};
+  function route() {
+    if (!S.user) return;
+    closeAllModals();
+    const page = (location.hash.replace(/^#\/?/, '').split('/')[0]) || 'dashboard';
+    const allowed = navItems().filter((x) => typeof x !== 'string').map((x) => x[0]);
+    const p = allowed.indexOf(page) >= 0 ? page : 'dashboard';
+    $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.page === p));
+    window.scrollTo(0, 0);
+    S.rid = (S.rid || 0) + 1;
+    Promise.resolve(PAGES[p]()).catch((e) => {
+      if (e instanceof Stale) return;
+      const m = $('#main');
+      if (m && S.user) m.insertAdjacentHTML('beforeend', `<div class="card empty">${ic('alert')}<div>${esc(e.message)}</div><button class="btn soft sm" style="margin-top:10px" onclick="location.reload()">${ic('refresh')} ลองใหม่</button></div>`);
+    });
+  }
+  window.addEventListener('hashchange', route);
+
+  function setMain(html) { const m = $('#main'); if (m) m.innerHTML = html; return m; }
+  function pageHead(title, icon, tone, actions = '') {
+    const colors = { lav: ['var(--lav)', 'var(--lav-d)'], mint: ['var(--mint)', 'var(--mint-d)'], pink: ['var(--pink)', 'var(--pink-d)'], sky: ['var(--sky)', 'var(--sky-d)'], peach: ['var(--peach)', 'var(--peach-d)'] }[tone] || ['var(--lav)', 'var(--lav-d)'];
+    return `<div class="page-head"><h2><span class="ico" style="background:${colors[0]};color:${colors[1]}">${ic(icon)}</span>${title}</h2><div class="actions">${actions}</div></div>`;
+  }
+  const loadingCard = () => `<div class="card empty"><div class="spinner" style="margin:0 auto 10px"></div>กำลังโหลดข้อมูล...</div>`;
+  function yearSelect(id = 'yearSel') {
+    return `<select class="input" id="${id}" style="width:auto;min-width:140px" title="ปี พ.ศ.">${S.years.map((y) => `<option value="${y}" ${y === S.year ? 'selected' : ''}>ปี พ.ศ. ${y}</option>`).join('')}</select>`;
+  }
+  function bindYear(rerender) {
+    const el = $('#yearSel');
+    if (el) el.onchange = () => { S.year = Number(el.value); route(); };
+  }
+  // ยกเลิกการวาดหน้าที่ล้าสมัย (ผู้ใช้เปลี่ยนหน้าระหว่างโหลด)
+  class Stale extends Error {}
+  function guard() { const id = S.rid; return (v) => { if (id !== S.rid) throw new Stale('stale'); return v; }; }
+  async function loadTx(force) {
+    const y = S.year;
+    if (!force && S.cache[y]) return S.cache[y];
+    const [inc, exp] = await Promise.all([api('listIncome', { year: y }), api('listExpense', { year: y })]);
+    S.cache[y] = { inc, exp };
+    return S.cache[y];
+  }
+  function invalidate() { S.cache = {}; }
+  function emptyHTML(text, icon = 'file') { return `<div class="empty">${ic(icon)}<div>${text}</div></div>`; }
+
+  // ================= Dashboard =================
+  PAGES.dashboard = async function () {
+    setMain(pageHead('ภาพรวม', 'home', 'lav', yearSelect() + `<button class="btn icon ghost" id="btnRef" title="รีเฟรช">${ic('refresh')}</button>`) + loadingCard());
+    bindYear(PAGES.dashboard);
+    $('#btnRef').onclick = () => { invalidate(); route(); };
+    const ok = guard();
+    const { inc, exp } = ok(await loadTx());
+    const ai = inc.filter(active), ae = exp.filter(active);
+    const ti = sum(ai), te = sum(ae);
+    const mi = Array(12).fill(0), me = Array(12).fill(0);
+    ai.forEach((r) => { const m = Number(String(r.date).slice(5, 7)); if (m) mi[m - 1] += Number(r.amount); });
+    ae.forEach((r) => { const m = Number(String(r.date).slice(5, 7)); if (m) me[m - 1] += Number(r.amount); });
+    const mx = Math.max(1, ...mi, ...me);
+    const cats = {};
+    ae.forEach((r) => { const c = r.category || 'ไม่ระบุหมวดหมู่'; cats[c] = (cats[c] || 0) + Number(r.amount); });
+    const catList = Object.entries(cats).sort((a, b) => b[1] - a[1]);
+    const recent = [...ai.map((r) => ({ ...r, t: 'in' })), ...ae.map((r) => ({ ...r, t: 'ex' }))]
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 8);
+    const mineCount = inc.filter((r) => r.mine).length;
+
+    const main = $('#main');
+    $('.card', main).remove();
+    main.insertAdjacentHTML('beforeend', `
+      ${S.user.role === 'viewer' && S.myStudents.length ? `<div class="card"><h3>${S.user.type === 'parent' ? 'นักเรียนในความดูแล' : 'ข้อมูลของฉัน'}</h3><div class="kid-chips">${S.myStudents.map((k) => `<div class="kid"><b>${esc(k.name)}</b> · ${esc(k.student_id)} · ชั้น ${esc(classOf(k) || '-')}</div>`).join('')}</div>
+        <div style="margin-top:12px"><a class="btn soft sm" href="#/my">${ic('receipt')} ดูใบเสร็จ (${mineCount} ใบในปีนี้)</a></div></div>` : ''}
+      <div class="stats">
+        <div class="stat mint"><div class="lbl">${ic('in')} รายรับรวม</div><div class="val">${money(ti)}</div><div class="sub">${ai.length} ใบเสร็จ</div></div>
+        <div class="stat pink"><div class="lbl">${ic('ex')} รายจ่ายรวม</div><div class="val">${money(te)}</div><div class="sub">${ae.length} รายการ</div></div>
+        <div class="stat lav"><div class="lbl">${ic('wallet')} คงเหลือ</div><div class="val">${money(ti - te)}</div><div class="sub">บาท</div></div>
+        <div class="stat sky"><div class="lbl">${ic('users')} นักเรียนที่ชำระแล้ว</div><div class="val">${new Set(ai.map((r) => r.student_id)).size}</div><div class="sub">คน</div></div>
+      </div>
+      <div class="two-col">
+        <div class="card"><h3>รายรับ-รายจ่ายรายเดือน ปี ${S.year}</h3>
+          <div class="chart">${TH_MS.map((m, i) => `<div class="m"><div class="bars"><div class="bar in" style="height:${(mi[i] / mx) * 100}%" title="รายรับ ${money(mi[i])}"></div><div class="bar ex" style="height:${(me[i] / mx) * 100}%" title="รายจ่าย ${money(me[i])}"></div></div><span>${m}</span></div>`).join('')}</div>
+          <div class="legend"><span><i style="background:var(--mint-d)"></i>รายรับ</span><span><i style="background:var(--pink-d)"></i>รายจ่าย</span></div>
+        </div>
+        <div class="card"><h3>รายจ่ายตามหมวดหมู่</h3>
+          ${catList.length ? catList.map(([c, v]) => `<div class="catbar"><div class="t"><span>${esc(c)}</span><b>${money(v)}</b></div><div class="track"><div class="fill" style="width:${(v / te) * 100}%"></div></div></div>`).join('') : emptyHTML('ยังไม่มีรายจ่าย', 'tag')}
+        </div>
+      </div>
+      <div class="card"><h3>รายการล่าสุด</h3>
+        ${recent.length ? `<div class="table-wrap"><table class="tbl responsive"><thead><tr><th>เลขที่</th><th>วันที่</th><th>รายละเอียด</th><th class="num">จำนวนเงิน</th></tr></thead><tbody>
+          ${recent.map((r) => `<tr><td data-label="เลขที่"><span class="no">${esc(r.receipt_no)}</span></td><td data-label="วันที่">${thDate(r.date, true)}</td>
+            <td data-label="รายละเอียด">${r.t === 'in' ? `<span class="pill mint">รับ</span> ${esc(r.student_name)} · ${esc(r.item)}` : `<span class="pill pink">จ่าย</span> ${esc(r.item)}${r.payee ? ' · ' + esc(r.payee) : ''}`}</td>
+            <td data-label="จำนวนเงิน" class="num ${r.t === 'in' ? 'amt-in' : 'amt-ex'}">${r.t === 'in' ? '+' : '-'}${money(r.amount)}</td></tr>`).join('')}
+        </tbody></table></div>` : emptyHTML('ยังไม่มีรายการในปีนี้')}
+      </div>`);
+  };
+
+  // ================= Income list =================
+  PAGES.income = async function () {
+    const staff = isStaff();
+    setMain(pageHead('รายรับ', 'in', 'mint', yearSelect() + (staff ? `<button class="btn mint" id="btnAddIn">${ic('plus')} บันทึกรายรับ</button>` : '')) +
+      `<div class="card"><div class="toolbar">
+        <div class="search">${ic('search')}<input class="input" id="qIn" placeholder="ค้นหา เลขที่ / รหัส / ชื่อนักเรียน / ผู้ปกครอง"></div>
+        <select class="input" id="fCls"><option value="">ทุกชั้น/ห้อง</option></select>
+        <select class="input" id="fSt"><option value="active">รายการปกติ</option><option value="cancelled">ยกเลิกแล้ว</option><option value="">ทั้งหมด</option></select>
+      </div><div id="inList">${loadingCard()}</div></div>`);
+    bindYear(PAGES.income);
+    if (staff) $('#btnAddIn').onclick = () => openIncomeEntry();
+    const ok = guard();
+    const { inc } = ok(await loadTx());
+    const classes = [...new Set(inc.map(classOf).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'th', { numeric: true }));
+    $('#fCls').insertAdjacentHTML('beforeend', classes.map((c) => `<option>${esc(c)}</option>`).join(''));
+    const draw = () => {
+      const q = $('#qIn').value.trim().toLowerCase(), st = $('#fSt').value, cl = $('#fCls').value;
+      const list = inc.filter((r) => (!st || (st === 'active' ? active(r) : !active(r))) && (!cl || classOf(r) === cl) &&
+        (!q || [r.receipt_no, r.student_id, r.student_name, r.parent_name, r.item].join(' ').toLowerCase().includes(q)));
+      $('#inList').innerHTML = list.length ? `<div class="table-wrap"><table class="tbl responsive"><thead><tr>
+          <th>เลขที่</th><th>วันที่</th><th>นักเรียน</th><th>ชั้น</th><th>ผู้ปกครอง</th><th>รายการ</th><th class="num">จำนวนเงิน</th><th>รูป</th><th></th></tr></thead><tbody>
+        ${list.map((r) => {
+          const canView = staff || r.mine;
+          return `<tr class="${active(r) ? '' : 'cancelled'}">
+          <td data-label="เลขที่"><span class="no">${esc(r.receipt_no)}</span>${active(r) ? '' : ' <span class="pill pink">ยกเลิก</span>'}${r.mine && !staff ? ' <span class="pill sky">ของฉัน</span>' : ''}</td>
+          <td data-label="วันที่">${thDate(r.date, true)}</td>
+          <td data-label="นักเรียน"><b>${esc(r.student_name)}</b><div class="small">${esc(r.student_id)}</div></td>
+          <td data-label="ชั้น">${esc(classOf(r) || '-')}</td>
+          <td data-label="ผู้ปกครอง">${esc(r.parent_name || (staff || r.mine ? '-' : '•••'))}</td>
+          <td data-label="รายการ">${esc(r.item)}<div class="small">${esc(r.method || '')}</div></td>
+          <td data-label="จำนวนเงิน" class="num amt-in">${money(r.amount)}</td>
+          <td data-label="รูป"><span class="pill ${r.image_count ? 'mint' : 'gray'}">${ic('image', '').replace('<svg', '<svg style="width:13px;height:13px;vertical-align:-2px"')} ${r.image_count || 0}</span></td>
+          <td class="acts">${canView ? `<button class="btn sm soft" data-view="${esc(r.receipt_no)}">${ic('receipt')} ใบเสร็จ</button>` : ''}
+            ${staff ? (active(r) ? `<button class="btn icon sm ghost" data-edit="${esc(r.receipt_no)}" title="แก้ไข">${ic('edit')}</button><button class="btn icon sm danger-soft" data-cancel="${esc(r.receipt_no)}" title="ยกเลิกใบเสร็จ">${ic('ban')}</button>` : `<button class="btn icon sm ghost" data-restore="${esc(r.receipt_no)}" title="คืนสถานะ">${ic('undo')}</button>`) : ''}</td></tr>`;
+        }).join('')}
+        </tbody><tfoot><tr><td colspan="6" data-label="" style="text-align:right">รวม ${list.filter(active).length} รายการ (ไม่นับที่ยกเลิก)</td><td class="num amt-in" data-label="ยอดรวม">${money(sum(list.filter(active)))}</td><td colspan="2"></td></tr></tfoot></table></div>`
+        : emptyHTML('ไม่พบรายการรายรับ', 'in');
+      $$('[data-view]').forEach((b) => (b.onclick = () => openReceipt('income', b.dataset.view)));
+      $$('[data-edit]').forEach((b) => (b.onclick = () => openIncomeEdit(inc.find((x) => x.receipt_no === b.dataset.edit))));
+      $$('[data-cancel]').forEach((b) => (b.onclick = () => cancelTx('income', b.dataset.cancel)));
+      $$('[data-restore]').forEach((b) => (b.onclick = () => restoreTx('income', b.dataset.restore)));
+    };
+    ['input', 'change'].forEach((ev) => { $('#qIn').addEventListener(ev, draw); });
+    $('#fSt').onchange = draw; $('#fCls').onchange = draw;
+    draw();
+  };
+
+  async function cancelTx(type, no) {
+    const reason = await promptBox({ title: `ยกเลิกใบเสร็จ ${no}`, label: 'เหตุผลการยกเลิก (ข้อมูลยังเก็บไว้ แต่ไม่นำไปคิดยอด)', ok: 'ยืนยันยกเลิก', textarea: true });
+    if (reason === null) return;
+    try {
+      await api(type === 'income' ? 'cancelIncome' : 'cancelExpense', { receipt_no: no, reason });
+      toast('ยกเลิกใบเสร็จแล้ว', 'ok'); invalidate(); route();
+    } catch (e) { toast(e.message, 'err'); }
+  }
+  async function restoreTx(type, no) {
+    if (!(await confirmBox({ title: 'คืนสถานะใบเสร็จ', html: `<p>คืนสถานะใบเสร็จ <b>${esc(no)}</b> ให้กลับมานับยอดหรือไม่?</p>`, icon: 'undo', tone: 'mint' }))) return;
+    try {
+      await api(type === 'income' ? 'cancelIncome' : 'cancelExpense', { receipt_no: no, restore: true });
+      toast('คืนสถานะแล้ว', 'ok'); invalidate(); route();
+    } catch (e) { toast(e.message, 'err'); }
+  }
+
+  // ================= Student search dropdown =================
+  let ddState = null;
+  function hideDD() { $('#dropdownRoot').innerHTML = ''; ddState = null; }
+  function searchStudents(q) {
+    q = q.trim().toLowerCase();
+    if (!q) return S.students.slice(0, 30);
+    const starts = [], has = [];
+    for (const s of S.students) {
+      if (s.student_id.toLowerCase().startsWith(q)) starts.push(s);
+      else if ((s.student_id + ' ' + s.name).toLowerCase().includes(q)) has.push(s);
+      if (starts.length > 40) break;
+    }
+    return starts.concat(has).slice(0, 40);
+  }
+  function attachStudentSearch(input, onPick) {
+    const show = () => {
+      const list = searchStudents(input.value);
+      const r = input.getBoundingClientRect();
+      const width = Math.max(r.width, 300);
+      const left = Math.min(r.left, window.innerWidth - width - 8);
+      const below = window.innerHeight - r.bottom;
+      const pos = below > 240 || below > r.top ? `top:${r.bottom + 4}px` : `bottom:${window.innerHeight - r.top + 4}px`;
+      $('#dropdownRoot').innerHTML = `<div class="dd" style="${pos};left:${Math.max(8, left)}px;width:${width}px">${list.length ? list.map((s, i) => `<div class="opt ${i === 0 ? 'hl' : ''}" data-i="${i}"><b>${esc(s.student_id)}</b><span>${esc(s.name)}</span><small>${esc(classOf(s))}</small></div>`).join('') : '<div class="none">ไม่พบนักเรียน</div>'}</div>`;
+      ddState = { input, list, hl: 0 };
+      $$('#dropdownRoot .opt').forEach((o) => o.addEventListener('mousedown', (e) => { e.preventDefault(); pick(list[+o.dataset.i]); }));
+    };
+    const pick = (s) => { if (!s) return; hideDD(); onPick(s); };
+    input.addEventListener('focus', show);
+    input.addEventListener('input', show);
+    input.addEventListener('blur', () => setTimeout(() => { if (ddState && ddState.input === input) hideDD(); }, 120));
+    input.addEventListener('keydown', (e) => {
+      if (!ddState || ddState.input !== input) return;
+      const opts = $$('#dropdownRoot .opt');
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        ddState.hl = Math.max(0, Math.min(opts.length - 1, ddState.hl + (e.key === 'ArrowDown' ? 1 : -1)));
+        opts.forEach((o, i) => o.classList.toggle('hl', i === ddState.hl));
+        opts[ddState.hl] && opts[ddState.hl].scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const exact = S.students.find((s) => s.student_id === input.value.trim());
+        pick(exact || ddState.list[ddState.hl]);
+      } else if (e.key === 'Escape') hideDD();
+    });
+  }
+  document.addEventListener('scroll', (e) => { if (ddState && !(e.target.closest && e.target.closest('.dd'))) hideDD(); }, true);
+
+  function thumbsHTML(imgs) {
+    return imgs.map((d, i) => `<div class="th"><img src="${d}" alt=""><button type="button" data-rm="${i}" title="ลบ">×</button></div>`).join('');
+  }
+
+  // ================= Income entry (multi-row) =================
+  function openIncomeEntry() {
+    if (!S.students.length) { toast('ยังไม่มีข้อมูลนักเรียนในระบบ กรุณาให้แอดมินนำเข้าก่อน', 'err'); return; }
+    const rows = [];
+    let seq = 0;
+    const m = modal({
+      title: `${ic('in').replace('<svg', '<svg style="width:22px;vertical-align:-5px;color:var(--mint-d)"')} บันทึกรายรับ`, size: 'xl', dismissable: false,
+      body: `<div class="entry-defaults"><div class="grid4">
+          <div class="field"><label>วันที่รับเงิน</label><input type="date" class="input" id="eDate" value="${todayISO()}"></div>
+          <div class="field"><label>รายการ (ค่าเริ่มต้น)</label><input class="input" id="eItem" value="ค่าเข้าร่วมกิจกรรมค่ายปรับพฤติกรรม"></div>
+          <div class="field"><label>จำนวนเงิน (ค่าเริ่มต้น)</label><input type="number" class="input" id="eAmt" min="0" step="0.01" placeholder="0.00"></div>
+          <div class="field"><label>วิธีชำระ (ค่าเริ่มต้น)</label><select class="input" id="eMethod">${METHODS.map((x) => `<option>${x}</option>`).join('')}</select></div>
+        </div><div class="small" style="padding-bottom:12px">ค่าเริ่มต้นจะถูกใส่ให้ทุกแถวที่เพิ่มใหม่ · แต่ละแถวจะออกใบเสร็จ 1 ใบต่อนักเรียน 1 คน</div></div>
+        <div class="table-wrap"><table class="tbl responsive entry-table"><thead><tr>
+          <th>#</th><th style="min-width:230px">นักเรียน (ค้นหาจากรหัส/ชื่อ)</th><th style="min-width:170px">ชื่อผู้ปกครอง</th><th style="min-width:170px">รายการ</th>
+          <th style="min-width:110px">จำนวนเงิน</th><th style="min-width:110px">วิธีชำระ</th><th style="min-width:130px">หมายเหตุ</th><th style="min-width:120px">รูปแนบ</th><th></th></tr></thead>
+          <tbody id="eBody"></tbody></table></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:12px">
+          <button class="btn soft" id="eAdd">${ic('plus')} เพิ่มแถว</button>
+          <div>รวม <b id="eCount">0</b> รายการ เป็นเงิน <b class="amt-in" id="eSum">0.00</b> บาท</div></div>`,
+      footer: `<button class="btn ghost" data-close>ยกเลิก</button><button class="btn mint" id="eSave">${ic('check')} บันทึกและออกใบเสร็จ</button>`,
+    });
+    const body = $('#eBody', m.el);
+    const updateSum = () => {
+      const valid = rows.filter((r) => r.student && Number(r.amount) > 0);
+      $('#eCount', m.el).textContent = valid.length;
+      $('#eSum', m.el).textContent = money(sum(valid));
+      $$('tr', body).forEach((tr, i) => { $('.rowno', tr).textContent = i + 1; });
+    };
+    const addRow = () => {
+      const row = { key: ++seq, student: null, parent: '', item: $('#eItem', m.el).value, amount: $('#eAmt', m.el).value, method: $('#eMethod', m.el).value, note: '', images: [] };
+      rows.push(row);
+      const tr = document.createElement('tr');
+      tr.dataset.key = row.key;
+      tr.innerHTML = `<td class="rowno" data-label="#"></td>
+        <td data-label="นักเรียน"><input class="input sm" data-f="stu" placeholder="พิมพ์รหัสหรือชื่อ..." autocomplete="off"><div data-picked></div></td>
+        <td data-label="ชื่อผู้ปกครอง"><input class="input sm" data-f="parent" list="pl${row.key}" placeholder="ชื่อ-นามสกุลผู้ปกครอง"><datalist id="pl${row.key}"></datalist></td>
+        <td data-label="รายการ"><input class="input sm" data-f="item" value="${esc(row.item)}"></td>
+        <td data-label="จำนวนเงิน"><input class="input sm" data-f="amount" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(row.amount)}" placeholder="0.00"></td>
+        <td data-label="วิธีชำระ"><select class="input sm" data-f="method">${METHODS.map((x) => `<option ${x === row.method ? 'selected' : ''}>${x}</option>`).join('')}</select></td>
+        <td data-label="หมายเหตุ"><input class="input sm" data-f="note"></td>
+        <td data-label="รูปแนบ"><label class="btn sm ghost att-btn">${ic('image')} แนบรูป<input type="file" accept="image/*" multiple data-f="files"></label><div class="thumbs" data-thumbs></div></td>
+        <td data-label=""><button class="btn icon sm danger-soft" data-del title="ลบแถว">${ic('trash')}</button></td>`;
+      body.appendChild(tr);
+      const stuIn = $('[data-f=stu]', tr), picked = $('[data-picked]', tr), parentIn = $('[data-f=parent]', tr);
+      attachStudentSearch(stuIn, (s) => {
+        row.student = s;
+        stuIn.value = `${s.student_id} ${s.name}`;
+        const dup = rows.filter((r) => r !== row && r.student && r.student.student_id === s.student_id).length;
+        picked.innerHTML = `<span class="stu-picked">${ic('check').replace('<svg', '<svg style="width:14px"')} ชั้น ${esc(classOf(s) || '-')}</span>${dup ? ' <span class="stu-picked err">ซ้ำกับแถวอื่น</span>' : ''}`;
+        const ps = S.parentsByStudent[s.student_id] || [];
+        $(`#pl${row.key}`, tr).innerHTML = ps.map((p) => `<option value="${esc(p)}">`).join('');
+        if (!parentIn.value && ps.length) { parentIn.value = ps[0]; row.parent = ps[0]; }
+        updateSum();
+        parentIn.focus();
+      });
+      stuIn.addEventListener('input', () => { if (row.student) { row.student = null; picked.innerHTML = ''; updateSum(); } });
+      stuIn.addEventListener('blur', () => setTimeout(() => {
+        if (!row.student && stuIn.value.trim()) picked.innerHTML = '<span class="stu-picked err">ยังไม่ได้เลือกนักเรียนจากรายการ</span>';
+      }, 200));
+      parentIn.oninput = () => (row.parent = parentIn.value);
+      $('[data-f=item]', tr).oninput = (e) => (row.item = e.target.value);
+      $('[data-f=amount]', tr).oninput = (e) => { row.amount = e.target.value; updateSum(); };
+      $('[data-f=method]', tr).onchange = (e) => (row.method = e.target.value);
+      $('[data-f=note]', tr).oninput = (e) => (row.note = e.target.value);
+      const thumbs = $('[data-thumbs]', tr);
+      const drawThumbs = () => {
+        thumbs.innerHTML = thumbsHTML(row.images);
+        $$('[data-rm]', thumbs).forEach((b) => (b.onclick = () => { row.images.splice(+b.dataset.rm, 1); drawThumbs(); }));
+      };
+      $('[data-f=files]', tr).onchange = async (e) => {
+        try { row.images.push(...(await filesToDataUrls(e.target.files))); drawThumbs(); }
+        catch (err) { toast(err.message, 'err'); }
+        e.target.value = '';
+      };
+      $('[data-del]', tr).onclick = () => {
+        rows.splice(rows.indexOf(row), 1); tr.remove();
+        if (!rows.length) addRow();
+        updateSum();
+      };
+      updateSum();
+      return tr;
+    };
+    addRow();
+    setTimeout(() => $('[data-f=stu]', body).focus(), 80);
+    $('#eAdd', m.el).onclick = () => { const tr = addRow(); $('[data-f=stu]', tr).focus(); };
+    $('#eAmt', m.el).oninput = (e) => { /* ใส่ให้แถวที่ยังว่าง */
+      rows.forEach((r) => { if (!r.amount || r._autoAmt) { r.amount = e.target.value; r._autoAmt = true; const tr = $(`tr[data-key="${r.key}"]`, body); $('[data-f=amount]', tr).value = r.amount; } });
+      updateSum();
+    };
+    $('[data-close]', m.el).onclick = async () => {
+      if (rows.some((r) => r.student) && !(await confirmBox({ title: 'ปิดหน้าบันทึก', html: '<p>ข้อมูลที่ยังไม่บันทึกจะหายไป ต้องการปิดหรือไม่?</p>', ok: 'ปิด', tone: 'pink' }))) return;
+      m.close();
+    };
+    $('[data-x]', m.el).onclick = $('[data-close]', m.el).onclick;
+
+    $('#eSave', m.el).onclick = async () => {
+      const date = $('#eDate', m.el).value || todayISO();
+      const todo = rows.filter((r) => r.student || Number(r.amount) > 0 || r.images.length);
+      if (!todo.length) { toast('ยังไม่มีรายการให้บันทึก', 'err'); return; }
+      const bad = todo.find((r) => !r.student || !(Number(r.amount) > 0) || !String(r.item).trim());
+      if (bad) {
+        const i = rows.indexOf(bad) + 1;
+        toast(`แถวที่ ${i}: ${!bad.student ? 'ยังไม่ได้เลือกนักเรียน' : !String(bad.item).trim() ? 'กรุณากรอกรายการ' : 'จำนวนเงินต้องมากกว่า 0'}`, 'err');
+        return;
+      }
+      const pg = progressModal('กำลังบันทึกรายรับ');
+      const done = [];
+      let failed = null;
+      for (let i = 0; i < todo.length; i++) {
+        const r = todo[i];
+        pg.set(i, todo.length, `บันทึก ${i + 1} / ${todo.length}: ${r.student.name}${r.images.length ? ` (อัปโหลดรูป ${r.images.length} รูป)` : ''}`);
+        try {
+          const res = await api('saveIncome', { date, student_id: r.student.student_id, parent_name: r.parent, item: r.item, amount: Number(r.amount), method: r.method, note: r.note, images: r.images });
+          done.push(res);
+          rows.splice(rows.indexOf(r), 1);
+          const tr = $(`tr[data-key="${r.key}"]`, body); tr && tr.remove();
+        } catch (e) { failed = { row: r, error: e.message }; break; }
+      }
+      pg.set(todo.length, todo.length, 'เสร็จสิ้น');
+      pg.close();
+      invalidate();
+      if (failed) {
+        toast(`บันทึกไม่สำเร็จ (${failed.row.student.name}): ${failed.error}`, 'err');
+        if (!rows.length) addRow();
+        updateSum();
+      } else m.close();
+      if (done.length) { route(); showSavedReceipts('income', done); }
+    };
+  }
+
+  function showSavedReceipts(type, list) {
+    const items = list.map((r) => ({ type, r }));
+    const m = modal({
+      title: `บันทึกสำเร็จ ${list.length} รายการ`, size: 'lg',
+      body: `<div class="confirm-box" style="padding-bottom:6px"><div class="big-ico" style="background:var(--mint);color:var(--mint-d)">${ic('check')}</div>
+        <p>ออกเลขที่ใบเสร็จเรียบร้อย</p></div>
+        <div class="table-wrap"><table class="tbl responsive"><thead><tr><th>เลขที่</th><th>${type === 'income' ? 'นักเรียน' : 'รายการ'}</th><th class="num">จำนวนเงิน</th><th></th></tr></thead><tbody>
+        ${list.map((r) => `<tr><td data-label="เลขที่"><span class="no">${esc(r.receipt_no)}</span></td><td data-label="${type === 'income' ? 'นักเรียน' : 'รายการ'}">${esc(type === 'income' ? r.student_name : r.item)}</td><td data-label="จำนวนเงิน" class="num">${money(r.amount)}</td>
+          <td class="acts"><button class="btn sm soft" data-v="${esc(r.receipt_no)}">${ic('receipt')} ดู</button></td></tr>`).join('')}</tbody></table></div>`,
+      footer: `<button class="btn ghost" data-pdf>${ic('download')} PDF ทั้งหมด</button><button class="btn" data-print>${ic('print')} พิมพ์ใบเสร็จทั้งหมด</button>`,
+    });
+    $$('[data-v]', m.el).forEach((b) => (b.onclick = () => openReceipt(type, b.dataset.v)));
+    $('[data-print]', m.el).onclick = () => exportReceipts(items, '', 'print');
+    $('[data-pdf]', m.el).onclick = (e) => busy(e.currentTarget, () => exportReceipts(items, `ใบเสร็จ_${list[0].receipt_no}${list.length > 1 ? '_' + list[list.length - 1].receipt_no : ''}.pdf`, 'download'));
+  }
+
+  function openIncomeEdit(r) {
+    if (!r) return;
+    let student = S.students.find((s) => s.student_id === r.student_id) || { student_id: r.student_id, name: r.student_name, grade: r.grade, room: r.room };
+    const m = modal({
+      title: `แก้ไขรายรับ ${esc(r.receipt_no)}`,
+      body: `<div class="field"><label>นักเรียน</label><input class="input" id="uStu" value="${esc(student.student_id + ' ' + student.name)}" autocomplete="off"><span class="hint" id="uCls">ชั้น ${esc(classOf(student) || '-')}</span></div>
+        <div class="field"><label>ชื่อผู้ปกครอง</label><input class="input" id="uPar" value="${esc(r.parent_name)}" list="uPl"><datalist id="uPl">${(S.parentsByStudent[r.student_id] || []).map((p) => `<option value="${esc(p)}">`).join('')}</datalist></div>
+        <div class="grid2"><div class="field"><label>วันที่</label><input type="date" class="input" id="uDate" value="${esc(r.date)}"></div>
+          <div class="field"><label>จำนวนเงิน</label><input type="number" step="0.01" class="input" id="uAmt" value="${esc(r.amount)}"></div></div>
+        <div class="field"><label>รายการ</label><input class="input" id="uItem" value="${esc(r.item)}"></div>
+        <div class="grid2"><div class="field"><label>วิธีชำระ</label><select class="input" id="uMet">${METHODS.map((x) => `<option ${x === r.method ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+          <div class="field"><label>หมายเหตุ</label><input class="input" id="uNote" value="${esc(r.note)}"></div></div>
+        <div class="small">เลขที่ใบเสร็จจะไม่เปลี่ยน · จัดการรูปแนบได้ที่หน้าใบเสร็จ</div>`,
+      footer: `<button class="btn ghost" data-c>ยกเลิก</button><button class="btn mint" data-s>${ic('check')} บันทึกการแก้ไข</button>`,
+    });
+    attachStudentSearch($('#uStu', m.el), (s) => { student = s; $('#uStu', m.el).value = `${s.student_id} ${s.name}`; $('#uCls', m.el).textContent = 'ชั้น ' + (classOf(s) || '-'); });
+    $('[data-c]', m.el).onclick = m.close;
+    $('[data-s]', m.el).onclick = (e) => quiet(busy(e.currentTarget, async () => {
+      await api('updateIncome', { receipt_no: r.receipt_no, student_id: student.student_id, parent_name: $('#uPar', m.el).value, date: $('#uDate', m.el).value, amount: Number($('#uAmt', m.el).value), item: $('#uItem', m.el).value, method: $('#uMet', m.el).value, note: $('#uNote', m.el).value });
+      toast('แก้ไขเรียบร้อย', 'ok'); m.close(); invalidate(); route();
+    }));
+  }
+
+  // ================= Expense =================
+  PAGES.expense = async function () {
+    const staff = isStaff();
+    setMain(pageHead('รายจ่าย', 'ex', 'pink', yearSelect() + (staff ? `<button class="btn pink" id="btnAddEx">${ic('plus')} บันทึกรายจ่าย</button>` : '')) +
+      `<div class="card"><div class="toolbar">
+        <div class="search">${ic('search')}<input class="input" id="qEx" placeholder="ค้นหา เลขที่ / รายการ / ผู้รับเงิน"></div>
+        <select class="input" id="fCat"><option value="">ทุกหมวดหมู่</option>${S.categories.map((c) => `<option>${esc(c)}</option>`).join('')}</select>
+        <select class="input" id="fSt"><option value="active">รายการปกติ</option><option value="cancelled">ยกเลิกแล้ว</option><option value="">ทั้งหมด</option></select>
+      </div><div id="exList">${loadingCard()}</div></div>`);
+    bindYear(PAGES.expense);
+    if (staff) $('#btnAddEx').onclick = () => openExpenseForm();
+    const ok = guard();
+    const { exp } = ok(await loadTx());
+    const draw = () => {
+      const q = $('#qEx').value.trim().toLowerCase(), st = $('#fSt').value, cat = $('#fCat').value;
+      const list = exp.filter((r) => (!st || (st === 'active' ? active(r) : !active(r))) && (!cat || r.category === cat) &&
+        (!q || [r.receipt_no, r.item, r.payee, r.category, r.note].join(' ').toLowerCase().includes(q)));
+      $('#exList').innerHTML = list.length ? `<div class="table-wrap"><table class="tbl responsive"><thead><tr>
+          <th>เลขที่</th><th>วันที่</th><th>รายการ</th><th>ผู้รับเงิน/ร้านค้า</th><th>หมวดหมู่</th><th class="num">จำนวนเงิน</th><th>รูป</th><th></th></tr></thead><tbody>
+        ${list.map((r) => `<tr class="${active(r) ? '' : 'cancelled'}">
+          <td data-label="เลขที่"><span class="no">${esc(r.receipt_no)}</span>${active(r) ? '' : ' <span class="pill pink">ยกเลิก</span>'}</td>
+          <td data-label="วันที่">${thDate(r.date, true)}</td>
+          <td data-label="รายการ"><b>${esc(r.item)}</b>${r.note ? `<div class="small">${esc(r.note)}</div>` : ''}</td>
+          <td data-label="ผู้รับเงิน">${esc(r.payee || '-')}</td>
+          <td data-label="หมวดหมู่">${r.category ? `<span class="pill peach">${esc(r.category)}</span>` : '-'}</td>
+          <td data-label="จำนวนเงิน" class="num amt-ex">${money(r.amount)}</td>
+          <td data-label="รูป"><span class="pill ${r.image_count ? 'mint' : 'gray'}">${ic('image').replace('<svg', '<svg style="width:13px;height:13px;vertical-align:-2px"')} ${r.image_count || 0}</span></td>
+          <td class="acts"><button class="btn sm soft" data-view="${esc(r.receipt_no)}">${ic('receipt')} ใบเสร็จ</button>
+            ${staff ? (active(r) ? `<button class="btn icon sm ghost" data-edit="${esc(r.receipt_no)}" title="แก้ไข">${ic('edit')}</button><button class="btn icon sm danger-soft" data-cancel="${esc(r.receipt_no)}" title="ยกเลิก">${ic('ban')}</button>` : `<button class="btn icon sm ghost" data-restore="${esc(r.receipt_no)}" title="คืนสถานะ">${ic('undo')}</button>`) : ''}</td></tr>`).join('')}
+        </tbody><tfoot><tr><td colspan="5" data-label="" style="text-align:right">รวม ${list.filter(active).length} รายการ (ไม่นับที่ยกเลิก)</td><td class="num amt-ex" data-label="ยอดรวม">${money(sum(list.filter(active)))}</td><td colspan="2"></td></tr></tfoot></table></div>`
+        : emptyHTML('ไม่พบรายการรายจ่าย', 'ex');
+      $$('[data-view]').forEach((b) => (b.onclick = () => openReceipt('expense', b.dataset.view)));
+      $$('[data-edit]').forEach((b) => (b.onclick = () => openExpenseForm(exp.find((x) => x.receipt_no === b.dataset.edit))));
+      $$('[data-cancel]').forEach((b) => (b.onclick = () => cancelTx('expense', b.dataset.cancel)));
+      $$('[data-restore]').forEach((b) => (b.onclick = () => restoreTx('expense', b.dataset.restore)));
+    };
+    $('#qEx').addEventListener('input', draw);
+    $('#fSt').onchange = draw; $('#fCat').onchange = draw;
+    draw();
+  };
+
+  function openExpenseForm(r) {
+    const edit = !!r;
+    r = r || { date: todayISO(), item: '', payee: '', category: '', amount: '', note: '' };
+    const images = [];
+    const m = modal({
+      title: edit ? `แก้ไขรายจ่าย ${esc(r.receipt_no)}` : `${ic('ex').replace('<svg', '<svg style="width:22px;vertical-align:-5px;color:var(--pink-d)"')} บันทึกรายจ่าย`, size: 'lg', dismissable: false,
+      body: `<div class="grid2">
+          <div class="field"><label>วันที่จ่าย</label><input type="date" class="input" id="xDate" value="${esc(r.date)}"></div>
+          <div class="field"><label>จำนวนเงิน (บาท)</label><input type="number" step="0.01" min="0" inputmode="decimal" class="input" id="xAmt" value="${esc(r.amount)}" placeholder="0.00"></div></div>
+        <div class="field"><label>รายการ</label><input class="input" id="xItem" value="${esc(r.item)}" placeholder="เช่น ค่าอาหารกลางวัน 120 ชุด"></div>
+        <div class="grid2">
+          <div class="field"><label>ผู้รับเงิน / ร้านค้า</label><input class="input" id="xPayee" value="${esc(r.payee)}"></div>
+          <div class="field"><label>หมวดหมู่</label><select class="input" id="xCat"><option value="">— เลือกหมวดหมู่ —</option>${S.categories.map((c) => `<option ${c === r.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}${r.category && S.categories.indexOf(r.category) < 0 ? `<option selected>${esc(r.category)}</option>` : ''}</select>
+            ${!S.categories.length ? '<span class="hint">ยังไม่มีหมวดหมู่ แอดมินเพิ่มได้ที่เมนู "หมวดหมู่รายจ่าย"</span>' : ''}</div></div>
+        <div class="field"><label>หมายเหตุ</label><input class="input" id="xNote" value="${esc(r.note)}"></div>
+        ${edit ? '<div class="small">จัดการรูปแนบ (เพิ่ม/เปลี่ยน/ลบ) ได้ที่หน้าใบเสร็จ</div>' : `<div class="field"><label>รูปใบเสร็จ / หลักฐานการจ่าย (แนบได้หลายรูป)</label>
+          <label class="dropzone">${ic('upload')}<div>แตะเพื่อเลือกรูป หรือถ่ายรูป</div><input type="file" accept="image/*" multiple id="xFiles"></label><div class="thumbs" id="xThumbs"></div></div>`}`,
+      footer: `<button class="btn ghost" data-c>ยกเลิก</button><button class="btn pink" data-s>${ic('check')} ${edit ? 'บันทึกการแก้ไข' : 'บันทึกและออกใบเสร็จ'}</button>`,
+    });
+    const drawThumbs = () => {
+      const t = $('#xThumbs', m.el); if (!t) return;
+      t.innerHTML = thumbsHTML(images);
+      $$('[data-rm]', t).forEach((b) => (b.onclick = () => { images.splice(+b.dataset.rm, 1); drawThumbs(); }));
+    };
+    if (!edit) $('#xFiles', m.el).onchange = async (e) => {
+      try { images.push(...(await filesToDataUrls(e.target.files))); drawThumbs(); } catch (err) { toast(err.message, 'err'); }
+      e.target.value = '';
+    };
+    $('[data-c]', m.el).onclick = m.close;
+    $('[data-s]', m.el).onclick = (e) => quiet(busy(e.currentTarget, async () => {
+      const d = { date: $('#xDate', m.el).value || todayISO(), amount: Number($('#xAmt', m.el).value), item: $('#xItem', m.el).value.trim(), payee: $('#xPayee', m.el).value.trim(), category: $('#xCat', m.el).value, note: $('#xNote', m.el).value.trim() };
+      if (!d.item) throw new Error('กรุณากรอกรายการ');
+      if (!(d.amount > 0)) throw new Error('จำนวนเงินต้องมากกว่า 0');
+      if (edit) {
+        await api('updateExpense', Object.assign(d, { receipt_no: r.receipt_no }));
+        toast('แก้ไขเรียบร้อย', 'ok'); m.close(); invalidate(); route();
+      } else {
+        const res = await api('saveExpense', Object.assign(d, { images }));
+        toast(`บันทึกแล้ว เลขที่ ${res.receipt_no}`, 'ok'); m.close(); invalidate(); route();
+        openReceipt('expense', res.receipt_no);
+      }
+    }));
+  }
+
+  // ================= Receipt modal =================
+  async function openReceipt(type, no) {
+    const m = modal({ title: `${type === 'income' ? 'ใบเสร็จรับเงิน' : 'ใบสำคัญจ่าย'} <span class="no">${esc(no)}</span>`, size: 'xl', body: loadingCard(), footer: null });
+    let r;
+    try { r = await api('getReceipt', { type, receipt_no: no }); }
+    catch (e) { m.body.innerHTML = emptyHTML(esc(e.message), 'alert'); return; }
+    const staff = isStaff();
+    const draw = () => {
+      m.body.innerHTML = `<div class="receipt-layout">
+        <div><div class="receipt-view"><div class="receipt-scale">${receiptHTML(type, r)}</div></div></div>
+        <div>
+          <div class="card" style="box-shadow:none;background:#faf8ff">
+            <h3>${ic('receipt').replace('<svg', '<svg style="width:18px;vertical-align:-3px"')} ใบเสร็จ</h3>
+            <div style="display:grid;gap:8px">
+              <button class="btn" data-a="print">${ic('print')} พิมพ์ใบเสร็จ</button>
+              <button class="btn sky" data-a="download">${ic('download')} ดาวน์โหลด PDF</button>
+              <button class="btn mint" data-a="share">${ic('share')} แชร์</button>
+              ${r.folder_url ? `<a class="btn ghost" href="${esc(r.folder_url)}" target="_blank" rel="noopener">${ic('eye')} เปิดโฟลเดอร์รูปใน Drive</a>` : ''}
+            </div>
+            ${r.status === 'cancelled' ? `<p class="small" style="color:var(--pink-d)">ยกเลิกแล้ว: ${esc(r.cancel_reason)}</p>` : ''}
+            ${r.updated_at ? `<p class="small">แก้ไขล่าสุด ${esc(r.updated_at)}</p>` : ''}
+          </div>
+          <div class="card" style="box-shadow:none">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
+              <h3 style="margin:0">${ic('image').replace('<svg', '<svg style="width:18px;vertical-align:-3px"')} รูปหลักฐาน (${r.images.length})</h3>
+              ${staff ? `<label class="btn sm soft att-btn">${ic('plus')} เพิ่มรูป<input type="file" accept="image/*" multiple id="addImg"></label>` : ''}
+            </div>
+            ${r.images.length ? `<div class="gallery">${r.images.map((im) => `<div class="gi"><a href="${esc(im.url)}" target="_blank" rel="noopener"><img src="${esc(im.thumb)}" alt="${esc(im.name)}" loading="lazy" referrerpolicy="no-referrer"></a>
+              <div class="cap"><span title="${esc(im.name)}">${esc(im.name)}</span>${staff ? `<div class="btns"><label class="att-btn" style="position:relative"><button type="button" title="เปลี่ยนรูป">${ic('swap').replace('<svg', '<svg style="width:12px;height:12px"')}</button><input type="file" accept="image/*" data-rep="${esc(im.id)}" style="position:absolute;inset:0;opacity:0"></label><button type="button" class="del" data-delimg="${esc(im.id)}" title="ลบรูป">${ic('trash').replace('<svg', '<svg style="width:12px;height:12px"')}</button></div>` : ''}</div></div>`).join('')}</div>`
+              : emptyHTML('ยังไม่มีรูปแนบ', 'image')}
+            <p class="small" style="margin-bottom:0">ชื่อโฟลเดอร์และไฟล์ใน Drive ใช้เลขที่ใบเสร็จ เช่น ${esc(r.receipt_no)}(1), ${esc(r.receipt_no)}(2)</p>
+          </div>
+        </div></div>`;
+      const view = $('.receipt-view', m.el);
+      requestAnimationFrame(() => fitReceipt(view));
+      imagesLoaded(view).then(() => fitReceipt(view));
+      const fname = `${r.receipt_no}.pdf`;
+      $('[data-a=print]', m.el).onclick = () => exportReceipts([{ type, r }], fname, 'print');
+      $('[data-a=download]', m.el).onclick = (e) => quiet(busy(e.currentTarget, () => exportReceipts([{ type, r }], fname, 'download')));
+      $('[data-a=share]', m.el).onclick = (e) => quiet(busy(e.currentTarget, () => exportReceipts([{ type, r }], fname, 'share')));
+      if (!staff) return;
+      const refreshImgs = (imgs) => { r.images = imgs; r.image_count = imgs.length; invalidate(); draw(); };
+      const add = $('#addImg', m.el);
+      if (add) add.onchange = async (e) => {
+        const files = e.target.files; if (!files.length) return;
+        const pg = progressModal(`กำลังอัปโหลด ${files.length} รูป`);
+        try {
+          pg.set(0, 1, 'กำลังย่อขนาดรูป...');
+          const imgs = await filesToDataUrls(files);
+          pg.set(0.5, 1, 'กำลังอัปโหลดไปยัง Google Drive...');
+          const res = await api('addImages', { type, receipt_no: r.receipt_no, images: imgs });
+          if (!r.folder_url) { const fresh = await api('getReceipt', { type, receipt_no: r.receipt_no }); r.folder_url = fresh.folder_url; r.folder_id = fresh.folder_id; }
+          refreshImgs(res); toast('เพิ่มรูปแล้ว', 'ok');
+        } catch (err) { toast(err.message, 'err'); }
+        finally { pg.close(); }
+      };
+      $$('[data-rep]', m.el).forEach((inp) => (inp.onchange = async (e) => {
+        const f = e.target.files[0]; if (!f) return;
+        const pg = progressModal('กำลังเปลี่ยนรูป');
+        try {
+          const img = await compressImage(f);
+          refreshImgs(await api('replaceImage', { type, receipt_no: r.receipt_no, file_id: inp.dataset.rep, image: img }));
+          toast('เปลี่ยนรูปแล้ว', 'ok');
+        } catch (err) { toast(err.message, 'err'); }
+        finally { pg.close(); }
+      }));
+      $$('[data-delimg]', m.el).forEach((b) => (b.onclick = async () => {
+        if (!(await confirmBox({ title: 'ลบรูป', html: '<p>ลบรูปนี้ออกจากใบเสร็จ?<br><span class="small">รูปจะถูกย้ายไปถังขยะของ Google Drive (กู้คืนได้ภายใน 30 วัน) และเรียงชื่อไฟล์ใหม่</span></p>', ok: 'ลบรูป', icon: 'trash', tone: 'pink' }))) return;
+        try { refreshImgs(await api('deleteImage', { type, receipt_no: r.receipt_no, file_id: b.dataset.delimg })); toast('ลบรูปแล้ว', 'ok'); }
+        catch (err) { toast(err.message, 'err'); }
+      }));
+    };
+    draw();
+  }
+
+  // ================= My receipts (viewer) =================
+  PAGES.my = async function () {
+    const parent = S.user.type === 'parent';
+    setMain(pageHead(parent ? 'ใบเสร็จของบุตรหลาน' : 'ใบเสร็จของฉัน', 'receipt', 'sky', parent ? `<button class="btn sky" id="btnKid">${ic('plus')} เพิ่มนักเรียนในความดูแล</button>` : '') +
+      `<div class="card"><h3>${parent ? 'นักเรียนในความดูแล' : 'ข้อมูลนักเรียน'}</h3><div class="kid-chips">${S.myStudents.map((k) => `<div class="kid"><b>${esc(k.name)}</b> · ${esc(k.student_id)} · ชั้น ${esc(classOf(k) || '-')}</div>`).join('') || '<span class="small">-</span>'}</div></div>
+       <div id="myList">${loadingCard()}</div>`);
+    if (parent) $('#btnKid').onclick = addKid;
+    const ok = guard();
+    const list = ok(await api('myReceipts'));
+    $('#myList').innerHTML = list.length ? `<div class="list-cards">${list.map((r) => `<div class="rcard" data-v="${esc(r.receipt_no)}">
+        <div class="top"><span class="no">${esc(r.receipt_no)}</span>${active(r) ? `<span class="pill mint">ชำระแล้ว</span>` : '<span class="pill pink">ยกเลิก</span>'}</div>
+        <div class="amt">${money(r.amount)} <small style="font-size:14px;color:var(--muted)">บาท</small></div>
+        <div>${esc(r.item)}</div>
+        <div class="small">${esc(r.student_name)} · ${thDate(r.date)} · รูป ${r.image_count || 0}</div></div>`).join('')}</div>`
+      : `<div class="card">${emptyHTML('ยังไม่มีใบเสร็จ', 'receipt')}</div>`;
+    $$('[data-v]').forEach((c) => (c.onclick = () => openReceipt('income', c.dataset.v)));
+  };
+
+  async function addKid() {
+    const sid = await promptBox({ title: 'เพิ่มนักเรียนในความดูแล', label: 'รหัสนักเรียน', ok: 'ค้นหา' });
+    if (!sid) return;
+    try {
+      const st = await api('lookupStudent', { student_id: sid.trim() });
+      const ok = await confirmBox({ title: 'ยืนยันนักเรียน', icon: 'parent', tone: 'mint', ok: 'ใช่ เพิ่ม', cancel: 'ไม่ใช่',
+        html: `<p>นักเรียนคนนี้ใช่ผู้ที่ท่านดูแลอยู่หรือไม่?</p><div class="info">ชื่อ: <b>${esc(st.name)}</b><br>รหัส: <b>${esc(st.student_id)}</b><br>ชั้น: <b>${esc(classOf(st) || '-')}</b></div>` });
+      if (!ok) { addKid(); return; }
+      await api('addMyStudent', { student_id: st.student_id });
+      await loadBootstrap(); invalidate();
+      toast('เพิ่มนักเรียนแล้ว', 'ok'); route();
+    } catch (e) { toast(e.message, 'err'); }
+  }
+
+  // ================= Reports =================
+  PAGES.reports = async function () {
+    setMain(pageHead('รายงาน & ใบเสร็จ', 'report', 'peach', yearSelect()) + loadingCard());
+    bindYear(PAGES.reports);
+    const ok = guard();
+    const { inc, exp } = ok(await loadTx());
+    const ai = inc.filter(active), ae = exp.filter(active);
+    const classes = [...new Set(ai.map(classOf).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'th', { numeric: true }));
+    const main = $('#main');
+    $('.card', main).remove();
+    main.insertAdjacentHTML('beforeend', `
+      <div class="stats" style="grid-template-columns:repeat(3,1fr)">
+        <div class="stat mint"><div class="lbl">${ic('in')} รายรับ</div><div class="val">${money(sum(ai))}</div><div class="sub">${ai.length} ใบ</div></div>
+        <div class="stat pink"><div class="lbl">${ic('ex')} รายจ่าย</div><div class="val">${money(sum(ae))}</div><div class="sub">${ae.length} ใบ</div></div>
+        <div class="stat lav"><div class="lbl">${ic('wallet')} คงเหลือ</div><div class="val">${money(sum(ai) - sum(ae))}</div><div class="sub">บาท</div></div>
+      </div>
+      <div class="card"><h3>รายงานประจำปี ${S.year}</h3>
+        <p class="small">รวมรายรับ รายจ่าย และสรุปยอด (ไม่นับรายการที่ยกเลิก)</p>
+        <div style="display:flex;flex-wrap:wrap;gap:8px">
+          <button class="btn" id="rpPrint">${ic('print')} พิมพ์รายงาน</button>
+          <button class="btn sky" id="rpXls">${ic('download')} ดาวน์โหลด Excel</button>
+          <button class="btn mint" id="rpShare">${ic('share')} แชร์ไฟล์ Excel</button>
+        </div></div>
+      <div class="two-col" style="grid-template-columns:1fr 1fr">
+        <div class="card"><h3>${ic('in').replace('<svg', '<svg style="width:18px;vertical-align:-3px;color:var(--mint-d)"')} ใบเสร็จรายรับทั้งหมด</h3>
+          <div class="grid2"><div class="field"><label>ชั้น/ห้อง</label><select class="input" id="bCls"><option value="">ทุกชั้น/ห้อง</option>${classes.map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
+            <div class="field"><label>เดือน</label><select class="input" id="bMonIn"><option value="">ทุกเดือน</option>${TH_M.map((x, i) => `<option value="${i + 1}">${x}</option>`).join('')}</select></div></div>
+          <p class="small" id="bInfoIn"></p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px"><button class="btn sm" data-b="in-print">${ic('print')} พิมพ์</button><button class="btn sm sky" data-b="in-download">${ic('download')} PDF</button><button class="btn sm mint" data-b="in-share">${ic('share')} แชร์</button></div></div>
+        <div class="card"><h3>${ic('ex').replace('<svg', '<svg style="width:18px;vertical-align:-3px;color:var(--pink-d)"')} ใบสำคัญจ่ายทั้งหมด</h3>
+          <div class="grid2"><div class="field"><label>หมวดหมู่</label><select class="input" id="bCat"><option value="">ทุกหมวดหมู่</option>${[...new Set(ae.map((r) => r.category).filter(Boolean))].map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
+            <div class="field"><label>เดือน</label><select class="input" id="bMonEx"><option value="">ทุกเดือน</option>${TH_M.map((x, i) => `<option value="${i + 1}">${x}</option>`).join('')}</select></div></div>
+          <p class="small" id="bInfoEx"></p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px"><button class="btn sm" data-b="ex-print">${ic('print')} พิมพ์</button><button class="btn sm sky" data-b="ex-download">${ic('download')} PDF</button><button class="btn sm mint" data-b="ex-share">${ic('share')} แชร์</button></div></div>
+      </div>
+      <div class="card"><div class="tabs" style="max-width:380px"><button class="tab active" data-t="in">รายรับ</button><button class="tab" data-t="ex">รายจ่าย</button><button class="tab" data-t="sum">สรุปรายเดือน</button></div><div id="rpTable"></div></div>`);
+
+    const month = (r) => Number(String(r.date).slice(5, 7));
+    const selIn = () => ai.filter((r) => (!$('#bCls').value || classOf(r) === $('#bCls').value) && (!$('#bMonIn').value || month(r) === +$('#bMonIn').value));
+    const selEx = () => ae.filter((r) => (!$('#bCat').value || r.category === $('#bCat').value) && (!$('#bMonEx').value || month(r) === +$('#bMonEx').value));
+    const info = () => {
+      const a = selIn(), b = selEx();
+      $('#bInfoIn').textContent = `${a.length} ใบ รวม ${money(sum(a))} บาท`;
+      $('#bInfoEx').textContent = `${b.length} ใบ รวม ${money(sum(b))} บาท`;
+    };
+    ['bCls', 'bMonIn', 'bCat', 'bMonEx'].forEach((id) => ($('#' + id).onchange = info));
+    info();
+    $$('[data-b]').forEach((b) => (b.onclick = (e) => {
+      const [t, mode] = b.dataset.b.split('-');
+      const list = t === 'in' ? selIn() : selEx();
+      const items = list.slice().reverse().map((r) => ({ type: t === 'in' ? 'income' : 'expense', r }));
+      const name = `${t === 'in' ? 'ใบเสร็จรายรับ' : 'ใบสำคัญจ่าย'}_${S.year}${t === 'in' && $('#bCls').value ? '_' + $('#bCls').value.replace(/\//g, '-') : ''}.pdf`;
+      if (mode === 'print') exportReceipts(items, name, 'print');
+      else quiet(busy(e.currentTarget, () => exportReceipts(items, name, mode)));
+    }));
+
+    const drawTable = (t) => {
+      $$('[data-t]').forEach((b) => b.classList.toggle('active', b.dataset.t === t));
+      let html = '';
+      if (t === 'in') html = reportTableIn(inc, true);
+      else if (t === 'ex') html = reportTableEx(exp, true);
+      else html = reportMonthly(ai, ae, true);
+      $('#rpTable').innerHTML = html;
+    };
+    $$('[data-t]').forEach((b) => (b.onclick = () => drawTable(b.dataset.t)));
+    drawTable('in');
+
+    $('#rpPrint').onclick = () => printHTML(reportHTML(inc, exp), 'size: A4 portrait; margin: 12mm');
+    const makeXls = async () => {
+      const X = await lib('xlsx');
+      const wb = X.utils.book_new();
+      const rowsIn = inc.slice().reverse().map((r) => ({ 'เลขที่': r.receipt_no, 'วันที่': thDate(r.date), 'รหัสนักเรียน': r.student_id, 'ชื่อนักเรียน': r.student_name, 'ชั้น': r.grade, 'ห้อง': r.room, 'ผู้ปกครอง': r.parent_name, 'รายการ': r.item, 'จำนวนเงิน': Number(r.amount), 'วิธีชำระ': r.method, 'หมายเหตุ': r.note, 'จำนวนรูป': r.image_count, 'ลิงก์รูป': r.folder_url, 'ผู้บันทึก': r.recorded_by, 'สถานะ': active(r) ? 'ปกติ' : 'ยกเลิก' }));
+      const rowsEx = exp.slice().reverse().map((r) => ({ 'เลขที่': r.receipt_no, 'วันที่': thDate(r.date), 'รายการ': r.item, 'ผู้รับเงิน': r.payee, 'หมวดหมู่': r.category, 'จำนวนเงิน': Number(r.amount), 'หมายเหตุ': r.note, 'จำนวนรูป': r.image_count, 'ลิงก์รูป': r.folder_url, 'ผู้บันทึก': r.recorded_by, 'สถานะ': active(r) ? 'ปกติ' : 'ยกเลิก' }));
+      const rowsSum = TH_M.map((mn, i) => { const a = sum(ai.filter((r) => month(r) === i + 1)), b = sum(ae.filter((r) => month(r) === i + 1)); return { 'เดือน': mn, 'รายรับ': a, 'รายจ่าย': b, 'คงเหลือ': a - b }; });
+      rowsSum.push({ 'เดือน': 'รวมทั้งปี', 'รายรับ': sum(ai), 'รายจ่าย': sum(ae), 'คงเหลือ': sum(ai) - sum(ae) });
+      X.utils.book_append_sheet(wb, X.utils.json_to_sheet(rowsSum), 'สรุป');
+      X.utils.book_append_sheet(wb, X.utils.json_to_sheet(rowsIn.length ? rowsIn : [{ 'เลขที่': '' }]), 'รายรับ');
+      X.utils.book_append_sheet(wb, X.utils.json_to_sheet(rowsEx.length ? rowsEx : [{ 'เลขที่': '' }]), 'รายจ่าย');
+      const out = X.write(wb, { bookType: 'xlsx', type: 'array' });
+      return new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    };
+    const xname = `รายงานรายรับรายจ่าย_${S.year}.xlsx`;
+    $('#rpXls').onclick = (e) => quiet(busy(e.currentTarget, async () => downloadBlob(await makeXls(), xname)));
+    $('#rpShare').onclick = (e) => quiet(busy(e.currentTarget, async () => shareBlob(await makeXls(), xname, `รายงานรายรับรายจ่าย ปี ${S.year}`)));
+  };
+
+  function reportTableIn(inc, screen) {
+    const list = inc.slice().reverse();
+    if (!list.length) return emptyHTML('ไม่มีรายรับ');
+    return `<div class="table-wrap"><table class="${screen ? 'tbl responsive' : ''}"><thead><tr><th>ที่</th><th>เลขที่</th><th>วันที่</th><th>นักเรียน</th><th>ชั้น</th><th>ผู้ปกครอง</th><th>รายการ</th><th class="num">จำนวนเงิน</th></tr></thead><tbody>
+      ${list.map((r, i) => `<tr class="${active(r) ? '' : 'cancelled'}"><td data-label="ที่">${i + 1}</td><td data-label="เลขที่">${esc(r.receipt_no)}</td><td data-label="วันที่">${thDate(r.date, true)}</td><td data-label="นักเรียน">${esc(r.student_name)} (${esc(r.student_id)})</td><td data-label="ชั้น">${esc(classOf(r))}</td><td data-label="ผู้ปกครอง">${esc(r.parent_name)}</td><td data-label="รายการ">${esc(r.item)}${active(r) ? '' : ' (ยกเลิก)'}</td><td data-label="จำนวนเงิน" class="num">${money(r.amount)}</td></tr>`).join('')}
+      </tbody><tfoot><tr><td colspan="7" data-label="รวมรายรับ" style="text-align:right">รวมรายรับ (ไม่นับยกเลิก)</td><td class="num" data-label="ยอดรวม">${money(sum(list.filter(active)))}</td></tr></tfoot></table></div>`;
+  }
+  function reportTableEx(exp, screen) {
+    const list = exp.slice().reverse();
+    if (!list.length) return emptyHTML('ไม่มีรายจ่าย');
+    return `<div class="table-wrap"><table class="${screen ? 'tbl responsive' : ''}"><thead><tr><th>ที่</th><th>เลขที่</th><th>วันที่</th><th>รายการ</th><th>ผู้รับเงิน</th><th>หมวดหมู่</th><th class="num">จำนวนเงิน</th></tr></thead><tbody>
+      ${list.map((r, i) => `<tr class="${active(r) ? '' : 'cancelled'}"><td data-label="ที่">${i + 1}</td><td data-label="เลขที่">${esc(r.receipt_no)}</td><td data-label="วันที่">${thDate(r.date, true)}</td><td data-label="รายการ">${esc(r.item)}${active(r) ? '' : ' (ยกเลิก)'}</td><td data-label="ผู้รับเงิน">${esc(r.payee)}</td><td data-label="หมวดหมู่">${esc(r.category)}</td><td data-label="จำนวนเงิน" class="num">${money(r.amount)}</td></tr>`).join('')}
+      </tbody><tfoot><tr><td colspan="6" data-label="รวมรายจ่าย" style="text-align:right">รวมรายจ่าย (ไม่นับยกเลิก)</td><td class="num" data-label="ยอดรวม">${money(sum(list.filter(active)))}</td></tr></tfoot></table></div>`;
+  }
+  function reportMonthly(ai, ae, screen) {
+    const month = (r) => Number(String(r.date).slice(5, 7));
+    let bal = 0;
+    return `<div class="table-wrap"><table class="${screen ? 'tbl responsive' : ''}"><thead><tr><th>เดือน</th><th class="num">รายรับ</th><th class="num">รายจ่าย</th><th class="num">คงเหลือสะสม</th></tr></thead><tbody>
+      ${TH_M.map((mn, i) => { const a = sum(ai.filter((r) => month(r) === i + 1)), b = sum(ae.filter((r) => month(r) === i + 1)); bal += a - b; return `<tr><td data-label="เดือน">${mn}</td><td data-label="รายรับ" class="num">${money(a)}</td><td data-label="รายจ่าย" class="num">${money(b)}</td><td data-label="คงเหลือสะสม" class="num">${money(bal)}</td></tr>`; }).join('')}
+      </tbody><tfoot><tr><td data-label="">รวมทั้งปี</td><td class="num" data-label="รายรับ">${money(sum(ai))}</td><td class="num" data-label="รายจ่าย">${money(sum(ae))}</td><td class="num" data-label="คงเหลือ">${money(sum(ai) - sum(ae))}</td></tr></tfoot></table></div>`;
+  }
+  function reportHTML(inc, exp) {
+    const s = S.settings, ai = inc.filter(active), ae = exp.filter(active);
+    return `<div class="report">
+      <div class="rp-head"><img src="${esc(logo())}" alt=""><div><h1>รายงานรายรับ-รายจ่าย ประจำปี พ.ศ. ${S.year}</h1><div><b>${esc(s.camp_name || '')}</b> · ${esc(s.school_name || '')}</div><div>${esc(s.group_name || '')}</div></div></div>
+      <div class="sum"><div style="background:#d5f3e7">รายรับรวม<br><b>${money(sum(ai))}</b> บาท</div><div style="background:#fde0ea">รายจ่ายรวม<br><b>${money(sum(ae))}</b> บาท</div><div style="background:#e9e1fb">คงเหลือ<br><b>${money(sum(ai) - sum(ae))}</b> บาท</div></div>
+      <h2>สรุปรายเดือน</h2>${reportMonthly(ai, ae, false)}
+      <h2>รายละเอียดรายรับ</h2>${reportTableIn(inc, false)}
+      <h2>รายละเอียดรายจ่าย</h2>${reportTableEx(exp, false)}
+      <div class="signs"><div><div class="line"></div>ผู้จัดทำรายงาน</div><div><div class="line"></div>หัวหน้า${esc(s.group_name || 'กลุ่มบริหารงาน')}</div></div>
+      <p style="font-size:8pt;color:#999;text-align:right;margin-top:20px">พิมพ์เมื่อ ${thDate(todayISO())}</p></div>`;
+  }
+
+  // ================= Students (admin) =================
+  PAGES.students = async function () {
+    setMain(pageHead('ฐานข้อมูลนักเรียน', 'users', 'sky',
+      `<button class="btn ghost" id="sExp">${ic('download')} ส่งออก Excel</button><button class="btn sky" id="sImp">${ic('upload')} นำเข้าจาก Excel</button><button class="btn" id="sAdd">${ic('plus')} เพิ่มนักเรียน</button>`) +
+      `<div class="card"><div class="toolbar">
+        <div class="search">${ic('search')}<input class="input" id="qS" placeholder="ค้นหา รหัส / ชื่อ / นามสกุล / เบอร์"></div>
+        <select class="input" id="fG"><option value="">ทุกชั้น</option></select>
+        <select class="input" id="fR"><option value="">ทั้งหมด</option><option value="staff">เฉพาะผู้บันทึก</option><option value="nophone">ยังไม่ตั้งเบอร์</option><option value="phone">ตั้งเบอร์แล้ว</option></select>
+      </div><div id="sList">${loadingCard()}</div></div>`);
+    $('#sAdd').onclick = () => openStudentForm();
+    $('#sImp').onclick = openImport;
+    const ok = guard();
+    let all = ok(await api('listStudents'));
+    const grades = [...new Set(all.map((s) => s.grade).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'th', { numeric: true }));
+    $('#fG').insertAdjacentHTML('beforeend', grades.map((g) => `<option>${esc(g)}</option>`).join(''));
+    $('#sExp').onclick = (e) => quiet(busy(e.currentTarget, async () => {
+      const X = await lib('xlsx');
+      const ws = X.utils.json_to_sheet(all.map((s) => ({ 'รหัสนักเรียน': s.student_id, 'ชื่อ': s.first_name, 'นามสกุล': s.last_name, 'ชั้น': s.grade, 'ห้อง': s.room, 'เบอร์โทร': s.phone, 'สิทธิ์': s.role === 'staff' ? 'ผู้บันทึก' : 'ดูอย่างเดียว' })));
+      const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, ws, 'นักเรียน');
+      X.writeFile(wb, 'ฐานข้อมูลนักเรียน.xlsx');
+    }));
+    let limit = 200;
+    const draw = () => {
+      const q = $('#qS').value.trim().toLowerCase(), g = $('#fG').value, f = $('#fR').value;
+      const list = all.filter((s) => (!g || s.grade === g) &&
+        (!f || (f === 'staff' ? s.role === 'staff' : f === 'nophone' ? !s.phone : !!s.phone)) &&
+        (!q || [s.student_id, s.first_name, s.last_name, s.phone].join(' ').toLowerCase().includes(q)));
+      const shown = list.slice(0, limit);
+      $('#sList').innerHTML = `<p class="small">ทั้งหมด ${all.length} คน · แสดง ${shown.length} จาก ${list.length} · ผู้บันทึก ${all.filter((s) => s.role === 'staff').length} คน</p>` + (list.length ? `<div class="table-wrap"><table class="tbl responsive"><thead><tr>
+        <th>รหัส</th><th>ชื่อ - นามสกุล</th><th>ชั้น</th><th>ห้อง</th><th>เบอร์โทร (รหัสผ่าน)</th><th>สิทธิ์บันทึกรายรับ-รายจ่าย</th><th></th></tr></thead><tbody>
+        ${shown.map((s) => `<tr><td data-label="รหัส"><span class="no">${esc(s.student_id)}</span></td><td data-label="ชื่อ"><b>${esc(s.first_name)} ${esc(s.last_name)}</b></td>
+          <td data-label="ชั้น">${esc(s.grade)}</td><td data-label="ห้อง">${esc(s.room)}</td>
+          <td data-label="เบอร์โทร">${s.phone ? esc(fmtPhone(s.phone)) : '<span class="pill gray">ยังไม่ตั้ง</span>'}</td>
+          <td data-label="สิทธิ์บันทึก"><label class="switch" title="ให้สิทธิ์บันทึก"><input type="checkbox" data-role="${esc(s.student_id)}" ${s.role === 'staff' ? 'checked' : ''}><span></span></label> <span class="small">${s.role === 'staff' ? 'ผู้บันทึก' : 'ดูอย่างเดียว'}</span></td>
+          <td class="acts"><button class="btn icon sm ghost" data-ed="${esc(s.student_id)}" title="แก้ไข">${ic('edit')}</button>${s.phone ? `<button class="btn icon sm ghost" data-rp="${esc(s.student_id)}" title="รีเซ็ตเบอร์ (ให้ตั้งใหม่)">${ic('phone')}</button>` : ''}<button class="btn icon sm danger-soft" data-dl="${esc(s.student_id)}" title="ลบ">${ic('trash')}</button></td></tr>`).join('')}
+        </tbody></table></div>${list.length > limit ? `<div style="text-align:center;margin-top:12px"><button class="btn soft" id="sMore">แสดงเพิ่ม</button></div>` : ''}` : emptyHTML('ไม่พบนักเรียน — เริ่มต้นด้วยปุ่ม "นำเข้าจาก Excel"', 'users'));
+      const more = $('#sMore'); if (more) more.onclick = () => { limit += 300; draw(); };
+      $$('[data-role]').forEach((c) => (c.onchange = async () => {
+        try {
+          const res = await api('setRole', { student_id: c.dataset.role, role: c.checked ? 'staff' : 'viewer' });
+          Object.assign(all.find((s) => s.student_id === res.student_id), res);
+          toast(c.checked ? 'ให้สิทธิ์ผู้บันทึกแล้ว' : 'ยกเลิกสิทธิ์ผู้บันทึกแล้ว', 'ok'); draw();
+        } catch (e) { toast(e.message, 'err'); c.checked = !c.checked; }
+      }));
+      $$('[data-ed]').forEach((b) => (b.onclick = () => openStudentForm(all.find((s) => s.student_id === b.dataset.ed))));
+      $$('[data-rp]').forEach((b) => (b.onclick = async () => {
+        if (!(await confirmBox({ title: 'รีเซ็ตเบอร์โทร', html: `<p>ล้างเบอร์โทรของรหัส <b>${esc(b.dataset.rp)}</b><br>นักเรียนจะตั้งเบอร์ใหม่ได้เมื่อเข้าระบบครั้งถัดไป</p>`, ok: 'รีเซ็ต', icon: 'phone' }))) return;
+        try { const res = await api('resetPhone', { student_id: b.dataset.rp }); Object.assign(all.find((s) => s.student_id === res.student_id), res); toast('รีเซ็ตแล้ว', 'ok'); draw(); } catch (e) { toast(e.message, 'err'); }
+      }));
+      $$('[data-dl]').forEach((b) => (b.onclick = async () => {
+        if (!(await confirmBox({ title: 'ลบนักเรียน', html: `<p>ลบรหัส <b>${esc(b.dataset.dl)}</b> ออกจากฐานข้อมูล?<br><span class="small">ใบเสร็จที่ออกไปแล้วยังอยู่ครบ</span></p>`, ok: 'ลบ', icon: 'trash', tone: 'pink' }))) return;
+        try { await api('deleteStudent', { student_id: b.dataset.dl }); all = all.filter((s) => s.student_id !== b.dataset.dl); await quiet(loadBootstrap()); toast('ลบแล้ว', 'ok'); draw(); } catch (e) { toast(e.message, 'err'); }
+      }));
+    };
+    $('#qS').addEventListener('input', () => { limit = 200; draw(); });
+    $('#fG').onchange = draw; $('#fR').onchange = draw;
+    draw();
+  };
+
+  function openStudentForm(s) {
+    const edit = !!s;
+    s = s || { student_id: '', first_name: '', last_name: '', grade: '', room: '', phone: '' };
+    const m = modal({
+      title: edit ? 'แก้ไขข้อมูลนักเรียน' : 'เพิ่มนักเรียน',
+      body: `<div class="field"><label>รหัสนักเรียน</label><input class="input" id="sId" value="${esc(s.student_id)}"></div>
+        <div class="grid2"><div class="field"><label>ชื่อ</label><input class="input" id="sFn" value="${esc(s.first_name)}"></div><div class="field"><label>นามสกุล</label><input class="input" id="sLn" value="${esc(s.last_name)}"></div></div>
+        <div class="grid2"><div class="field"><label>ชั้น</label><input class="input" id="sG" value="${esc(s.grade)}" placeholder="เช่น ม.1"></div><div class="field"><label>ห้อง</label><input class="input" id="sR" value="${esc(s.room)}" placeholder="เช่น 2"></div></div>
+        <div class="field"><label>เบอร์โทร (รหัสผ่าน)</label><input class="input" id="sP" inputmode="tel" value="${esc(s.phone)}" placeholder="เว้นว่างไว้ให้นักเรียนตั้งเองตอนเข้าครั้งแรก"></div>`,
+      footer: `<button class="btn ghost" data-c>ยกเลิก</button><button class="btn" data-s>${ic('check')} บันทึก</button>`,
+    });
+    $('[data-c]', m.el).onclick = m.close;
+    $('[data-s]', m.el).onclick = (e) => quiet(busy(e.currentTarget, async () => {
+      const d = { original_id: edit ? s.student_id : '', student_id: $('#sId', m.el).value.trim(), first_name: $('#sFn', m.el).value, last_name: $('#sLn', m.el).value, grade: $('#sG', m.el).value, room: $('#sR', m.el).value, phone: normPhone($('#sP', m.el).value) };
+      if (!d.student_id) throw new Error('กรุณากรอกรหัสนักเรียน');
+      await api('saveStudent', d);
+      toast('บันทึกแล้ว', 'ok'); m.close(); await quiet(loadBootstrap()); route();
+    }));
+  }
+
+  // ================= Excel import with column mapping =================
+  const SYS_FIELDS = [
+    { k: 'student_id', label: 'รหัสนักเรียน', req: true, re: /รหัส|เลขประจำตัว|student.?id|^id$/i },
+    { k: 'first_name', label: 'ชื่อ', re: /^ชื่อ$|ชื่อจริง|first|^name$/i },
+    { k: 'last_name', label: 'นามสกุล', re: /นามสกุล|^สกุล|last|surname/i },
+    { k: 'grade', label: 'ชั้น', re: /ชั้น|ระดับ|grade|class|level/i },
+    { k: 'room', label: 'ห้อง', re: /ห้อง|room/i },
+    { k: 'phone', label: 'เบอร์โทร', hint: 'ไม่บังคับ', re: /โทร|เบอร์|phone|tel|mobile/i },
+  ];
+  function openImport() {
+    const st = { wb: null, sheet: '', headerRow: 1, headers: [], data: [], map: {}, mode: 'upsert' };
+    SYS_FIELDS.forEach((f) => (st.map[f.k] = { cols: [], sep: ' ', part: 'all', pad: '' }));
+    const m = modal({ title: `${ic('upload').replace('<svg', '<svg style="width:20px;vertical-align:-4px"')} นำเข้านักเรียนจาก Excel`, size: 'xl', body: '', footer: ' ' });
+    const step1 = () => {
+      m.body.innerHTML = `<label class="dropzone">${ic('file')}<h3 style="margin:8px 0 4px">เลือกไฟล์ Excel หรือ CSV</h3><div class="small">.xlsx · .xls · .csv — คอลัมน์ไม่ต้องตรงกับระบบ จะให้จับคู่ในขั้นถัดไป</div><input type="file" id="impFile" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"></label>`;
+      if (m.foot) m.foot.style.display = 'none';
+      $('#impFile', m.el).onchange = async (e) => {
+        const f = e.target.files[0]; if (!f) return;
+        m.body.innerHTML = loadingCard();
+        try {
+          const X = await lib('xlsx');
+          const buf = await f.arrayBuffer();
+          st.wb = X.read(buf, { type: 'array' });
+          st.sheet = st.wb.SheetNames[0];
+          st.fileName = f.name;
+          loadSheet(); step2();
+        } catch (err) { toast('อ่านไฟล์ไม่ได้: ' + err.message, 'err'); step1(); }
+      };
+    };
+    const colLetter = (i) => { let s = ''; i++; while (i) { const r = (i - 1) % 26; s = String.fromCharCode(65 + r) + s; i = Math.floor((i - 1) / 26); } return s; };
+    const loadSheet = () => {
+      const ws = st.wb.Sheets[st.sheet];
+      const aoa = window.XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' });
+      const hr = Math.max(1, st.headerRow);
+      const width = aoa.reduce((a, r) => Math.max(a, r.length), 0);
+      const head = aoa[hr - 1] || [];
+      st.headers = Array.from({ length: width }, (_, i) => (String(head[i] || '').trim() || `คอลัมน์ ${colLetter(i)}`));
+      st.data = aoa.slice(hr).filter((r) => r.some((c) => String(c).trim()));
+      // เดาการจับคู่จากชื่อหัวคอลัมน์
+      SYS_FIELDS.forEach((f) => {
+        st.map[f.k].cols = [];
+        const used = new Set(SYS_FIELDS.filter((x) => x.k !== f.k).flatMap((x) => st.map[x.k].cols));
+        let idx = st.headers.findIndex((h, i) => !used.has(i) && f.re.test(h) && !(f.k === 'first_name' && /สกุล/.test(h)) && !(f.k === 'student_id' && /ประชาชน/.test(h)));
+        if (idx >= 0) st.map[f.k].cols = [idx];
+      });
+    };
+    const val = (row, mp, k) => {
+      let v = mp.cols.map((c) => String(row[c] === undefined ? '' : row[c]).trim()).filter(Boolean).join(mp.sep);
+      if (mp.part === 'before') v = v.split('/')[0];
+      if (mp.part === 'after') v = v.indexOf('/') >= 0 ? v.split('/').slice(1).join('/') : '';
+      v = v.trim();
+      if (k === 'student_id' && mp.pad && /^\d+$/.test(v)) v = v.padStart(+mp.pad, '0');
+      if (k === 'phone') v = normPhone(v);
+      return v;
+    };
+    const mapped = () => st.data.map((r) => { const o = {}; SYS_FIELDS.forEach((f) => (o[f.k] = val(r, st.map[f.k], f.k))); return o; });
+    const step2 = () => {
+      if (m.foot) {
+        m.foot.style.display = '';
+        m.foot.innerHTML = `<button class="btn ghost" data-back>${ic('undo')} เลือกไฟล์ใหม่</button><button class="btn sky" data-go>${ic('upload')} นำเข้าข้อมูล</button>`;
+      }
+      const opts = (sel) => st.headers.map((h, i) => `<option value="${i}" ${sel === i ? 'selected' : ''}>${esc(colLetter(i))} · ${esc(h)}</option>`).join('');
+      m.body.innerHTML = `<div class="grid3">
+          <div class="field"><label>ไฟล์</label><input class="input" value="${esc(st.fileName)}" disabled></div>
+          <div class="field"><label>ชีต</label><select class="input" id="iSheet">${st.wb.SheetNames.map((n) => `<option ${n === st.sheet ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
+          <div class="field"><label>หัวตารางอยู่แถวที่</label><input type="number" min="1" class="input" id="iHr" value="${st.headerRow}"></div></div>
+        <div class="card" style="box-shadow:none;background:#faf8ff"><h3>จับคู่คอลัมน์ Excel → ฐานข้อมูลระบบ</h3>
+          <p class="small" style="margin-top:-4px">กด "+ คอลัมน์" เพื่อรวมหลายคอลัมน์เป็นช่องเดียว (เช่น คำนำหน้า + ชื่อ) และเลือกตัวคั่นได้</p>
+          ${SYS_FIELDS.map((f) => { const mp = st.map[f.k]; return `<div class="map-row"><div class="sys">${f.label}${f.req ? ' <span style="color:var(--pink-d)">*</span>' : ''}${f.hint ? `<small>${f.hint}</small>` : ''}</div><div>
+            <div class="chips">${mp.cols.map((c, j) => `<span class="chip">${esc(colLetter(c))} · ${esc(st.headers[c])}<button data-rmc="${f.k}:${j}" title="เอาออก">×</button></span>`).join('')}
+              <span class="chip plus"><select class="input sm" data-addc="${f.k}" style="width:auto;min-width:150px"><option value="">+ ${mp.cols.length ? 'รวมคอลัมน์' : 'เลือกคอลัมน์'}</option>${opts(-1)}</select></span></div>
+            <div class="map-opts">
+              ${mp.cols.length > 1 ? `ตัวคั่น <select class="input" data-sep="${f.k}"><option value=" " ${mp.sep === ' ' ? 'selected' : ''}>เว้นวรรค</option><option value="" ${mp.sep === '' ? 'selected' : ''}>ติดกัน</option><option value="/" ${mp.sep === '/' ? 'selected' : ''}>/</option><option value="-" ${mp.sep === '-' ? 'selected' : ''}>-</option></select>` : ''}
+              ${mp.cols.length ? `ใช้ข้อความ <select class="input" data-part="${f.k}"><option value="all" ${mp.part === 'all' ? 'selected' : ''}>ทั้งหมด</option><option value="before" ${mp.part === 'before' ? 'selected' : ''}>ส่วนก่อน /</option><option value="after" ${mp.part === 'after' ? 'selected' : ''}>ส่วนหลัง /</option></select>` : ''}
+              ${f.k === 'student_id' && mp.cols.length ? `เติม 0 ข้างหน้าให้ครบ <input class="input" type="number" min="0" max="20" data-pad placeholder="-" value="${esc(mp.pad)}" style="width:70px"> หลัก` : ''}
+            </div></div></div>`; }).join('')}
+        </div>
+        <h3>ตัวอย่างข้อมูลที่จะนำเข้า (${st.data.length} แถว)</h3>
+        <div class="table-wrap"><table class="tbl"><thead><tr>${SYS_FIELDS.map((f) => `<th>${f.label}</th>`).join('')}</tr></thead><tbody>
+          ${mapped().slice(0, 6).map((o) => `<tr>${SYS_FIELDS.map((f) => `<td>${esc(o[f.k]) || '<span class="small">-</span>'}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="6" class="small">ไม่มีข้อมูล</td></tr>`}
+        </tbody></table></div>
+        <div class="field" style="margin-top:14px"><label>ถ้ารหัสนักเรียนมีอยู่แล้วในระบบ</label>
+          <select class="input" id="iMode"><option value="upsert" ${st.mode === 'upsert' ? 'selected' : ''}>อัปเดตข้อมูลเดิม (ชื่อ ชั้น ห้อง) — เบอร์และสิทธิ์เดิมยังอยู่</option><option value="skip" ${st.mode === 'skip' ? 'selected' : ''}>ข้าม ไม่แก้ข้อมูลเดิม</option></select></div>`;
+      $('#iSheet', m.el).onchange = (e) => { st.sheet = e.target.value; loadSheet(); step2(); };
+      $('#iHr', m.el).onchange = (e) => { st.headerRow = Math.max(1, +e.target.value || 1); loadSheet(); step2(); };
+      $('#iMode', m.el).onchange = (e) => (st.mode = e.target.value);
+      $$('[data-addc]', m.el).forEach((s) => (s.onchange = () => { if (s.value !== '') { st.map[s.dataset.addc].cols.push(+s.value); step2(); } }));
+      $$('[data-rmc]', m.el).forEach((b) => (b.onclick = () => { const [k, j] = b.dataset.rmc.split(':'); st.map[k].cols.splice(+j, 1); step2(); }));
+      $$('[data-sep]', m.el).forEach((s) => (s.onchange = () => { st.map[s.dataset.sep].sep = s.value; step2(); }));
+      $$('[data-part]', m.el).forEach((s) => (s.onchange = () => { st.map[s.dataset.part].part = s.value; step2(); }));
+      const pad = $('[data-pad]', m.el); if (pad) pad.onchange = () => { st.map.student_id.pad = pad.value; step2(); };
+      if (!m.foot) return;
+      $('[data-back]', m.el).onclick = step1;
+      $('[data-go]', m.el).onclick = async () => {
+        if (!st.map.student_id.cols.length) { toast('กรุณาเลือกคอลัมน์รหัสนักเรียน', 'err'); return; }
+        const rows = mapped().filter((o) => o.student_id);
+        if (!rows.length) { toast('ไม่พบข้อมูลที่มีรหัสนักเรียน', 'err'); return; }
+        const ok = await confirmBox({ title: 'ยืนยันการนำเข้า', icon: 'upload', tone: 'sky', ok: 'นำเข้า', html: `<p>นำเข้านักเรียน <b>${rows.length}</b> แถว จากไฟล์ ${esc(st.fileName)}</p>` });
+        if (!ok) return;
+        const pg = progressModal('กำลังนำเข้าข้อมูล');
+        const tot = { added: 0, updated: 0, skipped: 0 };
+        try {
+          const size = 400;
+          for (let i = 0; i < rows.length; i += size) {
+            pg.set(i, rows.length, `นำเข้า ${Math.min(i + size, rows.length)} / ${rows.length}`);
+            const r = await api('importStudents', { rows: rows.slice(i, i + size), mode: st.mode });
+            tot.added += r.added; tot.updated += r.updated; tot.skipped += r.skipped;
+          }
+          pg.close(); m.close();
+          await quiet(loadBootstrap());
+          route();
+          confirmBox({ title: 'นำเข้าสำเร็จ', icon: 'check', tone: 'mint', ok: 'ตกลง', cancel: 'ปิด', html: `<div class="info">เพิ่มใหม่: <b>${tot.added}</b> คน<br>อัปเดต: <b>${tot.updated}</b> คน<br>ข้าม: <b>${tot.skipped}</b> คน</div>` });
+        } catch (e) { pg.close(); toast(e.message, 'err'); }
+      };
+    };
+    step1();
+  }
+
+  // ================= Parents (admin) =================
+  PAGES.parents = async function () {
+    setMain(pageHead('ผู้ปกครอง', 'parent', 'mint') + `<div class="card"><div class="toolbar"><div class="search">${ic('search')}<input class="input" id="qP" placeholder="ค้นหา ชื่อ / เบอร์ / รหัสนักเรียน"></div></div><div id="pList">${loadingCard()}</div></div>`);
+    const ok = guard();
+    let all = ok(await api('listParents'));
+    const sMap = {}; S.students.forEach((s) => (sMap[s.student_id] = s));
+    const draw = () => {
+      const q = $('#qP').value.trim().toLowerCase();
+      const list = all.filter((p) => !q || [p.first_name, p.last_name, p.phone, p.student_ids].join(' ').toLowerCase().includes(q));
+      $('#pList').innerHTML = `<p class="small">ทั้งหมด ${all.length} คน</p>` + (list.length ? `<div class="table-wrap"><table class="tbl responsive"><thead><tr><th>ชื่อ - นามสกุล</th><th>เบอร์โทร</th><th>นักเรียนในความดูแล</th><th>ลงทะเบียน</th><th></th></tr></thead><tbody>
+        ${list.map((p) => `<tr><td data-label="ชื่อ"><b>${esc(p.first_name)} ${esc(p.last_name)}</b></td><td data-label="เบอร์">${esc(fmtPhone(p.phone))}</td>
+          <td data-label="นักเรียน">${String(p.student_ids).split(',').filter(Boolean).map((id) => `<span class="pill sky" style="margin:2px">${esc(id)} ${esc((sMap[id] || {}).name || '')}</span>`).join('')}</td>
+          <td data-label="ลงทะเบียน">${thDate(p.created_at, true)}</td>
+          <td class="acts"><button class="btn icon sm danger-soft" data-dp="${esc(p.parent_id)}" title="ลบ">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>` : emptyHTML('ยังไม่มีผู้ปกครองลงทะเบียน', 'parent'));
+      $$('[data-dp]').forEach((b) => (b.onclick = async () => {
+        if (!(await confirmBox({ title: 'ลบผู้ปกครอง', html: '<p>ลบบัญชีผู้ปกครองนี้? (ลงทะเบียนใหม่ได้ภายหลัง)</p>', ok: 'ลบ', icon: 'trash', tone: 'pink' }))) return;
+        try { await api('deleteParent', { parent_id: b.dataset.dp }); all = all.filter((p) => p.parent_id !== b.dataset.dp); toast('ลบแล้ว', 'ok'); draw(); } catch (e) { toast(e.message, 'err'); }
+      }));
+    };
+    $('#qP').addEventListener('input', draw);
+    draw();
+  };
+
+  // ================= Categories (admin) =================
+  PAGES.categories = async function () {
+    const draw = () => {
+      setMain(pageHead('หมวดหมู่รายจ่าย', 'tag', 'peach') + `<div class="card" style="max-width:640px">
+        <form id="cForm" class="toolbar"><input class="input" id="cName" placeholder="ชื่อหมวดหมู่ใหม่ เช่น ค่าอาหาร" style="flex:1;min-width:180px"><button class="btn peach">${ic('plus')} เพิ่ม</button></form>
+        ${S.categories.length ? `<table class="tbl"><tbody>${S.categories.map((c) => `<tr><td><span class="pill peach">${esc(c)}</span></td><td class="acts"><button class="btn icon sm ghost" data-ec="${esc(c)}">${ic('edit')}</button><button class="btn icon sm danger-soft" data-dc="${esc(c)}">${ic('trash')}</button></td></tr>`).join('')}</tbody></table>` : emptyHTML('ยังไม่มีหมวดหมู่', 'tag')}
+      </div>`);
+      $('#cForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const name = $('#cName').value.trim(); if (!name) return;
+        await quiet(busy($('#cForm button'), async () => { S.categories = await api('saveCategory', { name }); toast('เพิ่มแล้ว', 'ok'); draw(); }));
+      };
+      $$('[data-ec]').forEach((b) => (b.onclick = async () => {
+        const v = await promptBox({ title: 'แก้ไขหมวดหมู่', label: 'ชื่อหมวดหมู่', value: b.dataset.ec });
+        if (!v || v === b.dataset.ec) return;
+        try { S.categories = await api('saveCategory', { name: v, original: b.dataset.ec }); toast('แก้ไขแล้ว (รายจ่ายเดิมยังใช้ชื่อเก่า)', 'ok'); draw(); } catch (e) { toast(e.message, 'err'); }
+      }));
+      $$('[data-dc]').forEach((b) => (b.onclick = async () => {
+        if (!(await confirmBox({ title: 'ลบหมวดหมู่', html: `<p>ลบหมวดหมู่ <b>${esc(b.dataset.dc)}</b>?<br><span class="small">รายจ่ายเดิมที่ใช้หมวดนี้ยังแสดงชื่อเดิม</span></p>`, ok: 'ลบ', icon: 'trash', tone: 'pink' }))) return;
+        try { S.categories = await api('deleteCategory', { name: b.dataset.dc }); toast('ลบแล้ว', 'ok'); draw(); } catch (e) { toast(e.message, 'err'); }
+      }));
+    };
+    draw();
+  };
+
+  // ================= Settings (admin) =================
+  PAGES.settings = async function () {
+    const s = S.settings;
+    let logoData = s.logo_data || '';
+    setMain(pageHead('ตั้งค่าระบบ', 'settings', 'lav') + `<div class="two-col">
+      <div class="card"><h3>ข้อมูลหัวใบเสร็จ</h3>
+        <div class="field"><label>ชื่อโรงเรียน</label><input class="input" id="tSchool" value="${esc(s.school_name)}"></div>
+        <div class="field"><label>ชื่อค่าย</label><input class="input" id="tCamp" value="${esc(s.camp_name)}"></div>
+        <div class="field"><label>ชื่อกลุ่มบริหารงาน</label><input class="input" id="tGroup" value="${esc(s.group_name)}"></div>
+        <div class="field"><label>ที่อยู่ / ข้อมูลเพิ่มเติม (ไม่บังคับ)</label><input class="input" id="tAddr" value="${esc(s.address)}"></div>
+        <div class="field"><label>โลโก้</label><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+          <img class="logo-prev" id="tLogo" src="${esc(logoData || DEFAULT_LOGO)}" alt="">
+          <div style="display:grid;gap:8px"><label class="btn sm soft att-btn">${ic('upload')} เปลี่ยนโลโก้<input type="file" accept="image/*" id="tLogoF"></label><button class="btn sm ghost" id="tLogoR">ใช้โลโก้เริ่มต้น</button></div></div></div>
+        <button class="btn" id="tSave">${ic('check')} บันทึกการตั้งค่า</button>
+      </div>
+      <div>
+        <div class="card"><h3>บัญชีผู้ดูแลระบบ</h3>
+          <div class="field"><label>ชื่อผู้ใช้ใหม่ (เว้นว่าง = ไม่เปลี่ยน)</label><input class="input" id="tU" autocomplete="off"></div>
+          <div class="grid2"><div class="field"><label>รหัสผ่านใหม่</label><input class="input" type="password" id="tP1" autocomplete="new-password"></div>
+            <div class="field"><label>ยืนยันรหัสผ่าน</label><input class="input" type="password" id="tP2" autocomplete="new-password"></div></div>
+          <button class="btn pink" id="tAcc">${ic('key')} เปลี่ยนข้อมูลเข้าระบบ</button></div>
+        <div class="card"><h3>ตัวอย่างหัวใบเสร็จ</h3><div class="receipt-view"><div class="receipt-scale" id="tPrev"></div></div></div>
+        <div class="card"><h3>การเชื่อมต่อ</h3><p class="small" style="word-break:break-all">${DEMO ? '<span class="pill peach">โหมดทดลอง</span> ยังไม่ได้ใส่ API_URL ใน js/config.js' : `<span class="pill mint">เชื่อมต่อแล้ว</span> ${esc(API_URL)}`}</p></div>
+      </div></div>`);
+    const preview = () => {
+      const tmp = Object.assign({}, S.settings);
+      S.settings = Object.assign({}, S.settings, { school_name: $('#tSchool').value, camp_name: $('#tCamp').value, group_name: $('#tGroup').value, address: $('#tAddr').value, logo_data: logoData });
+      $('#tPrev').innerHTML = receiptHTML('income', { receipt_no: `IN-${S.year}-0001`, date: todayISO(), student_name: 'ตัวอย่าง นักเรียน', student_id: '10001', grade: 'ม.1', room: '1', parent_name: 'ตัวอย่าง ผู้ปกครอง', item: 'ค่าเข้าร่วมกิจกรรมค่าย', amount: 500, method: 'เงินสด', recorded_by: 'ผู้บันทึก', created_at: '', folder_url: 'https://drive.google.com/', image_count: 2 });
+      S.settings = tmp;
+      const v = $('#tPrev').parentElement; requestAnimationFrame(() => fitReceipt(v)); imagesLoaded(v).then(() => fitReceipt(v));
+    };
+    ['tSchool', 'tCamp', 'tGroup', 'tAddr'].forEach((id) => $('#' + id).addEventListener('input', preview));
+    preview();
+    $('#tLogoF').onchange = async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      try {
+        let size = 260, q = 0.9, d = '';
+        // ลดขนาดจนเก็บในชีตได้ (< 45,000 ตัวอักษร)
+        for (let i = 0; i < 8; i++) {
+          d = await new Promise((res, rej) => {
+            const url = URL.createObjectURL(f); const img = new Image();
+            img.onload = () => { const k = Math.min(1, size / Math.max(img.naturalWidth, img.naturalHeight)); const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); res(c.toDataURL('image/jpeg', q)); };
+            img.onerror = () => rej(new Error('อ่านรูปไม่ได้')); img.src = url;
+          });
+          if (d.length < 45000) break;
+          size = Math.round(size * 0.85); q = Math.max(0.6, q - 0.05);
+        }
+        logoData = d; $('#tLogo').src = d; preview();
+      } catch (err) { toast(err.message, 'err'); }
+    };
+    $('#tLogoR').onclick = () => { logoData = ''; $('#tLogo').src = DEFAULT_LOGO; preview(); };
+    $('#tSave').onclick = (e) => quiet(busy(e.currentTarget, async () => {
+      await api('saveSettings', { school_name: $('#tSchool').value.trim(), camp_name: $('#tCamp').value.trim(), group_name: $('#tGroup').value.trim(), address: $('#tAddr').value.trim() });
+      if (logoData !== (S.settings.logo_data || '')) await api('uploadLogo', { image: logoData });
+      await loadBootstrap(); renderShell(); route(); toast('บันทึกการตั้งค่าแล้ว', 'ok');
+    }));
+    $('#tAcc').onclick = (e) => quiet(busy(e.currentTarget, async () => {
+      const u = $('#tU').value.trim(), p1 = $('#tP1').value, p2 = $('#tP2').value;
+      if (!u && !p1) throw new Error('กรุณากรอกข้อมูลที่ต้องการเปลี่ยน');
+      if (p1 !== p2) throw new Error('รหัสผ่านทั้งสองช่องไม่ตรงกัน');
+      if (p1 && p1.length < 6) throw new Error('รหัสผ่านควรยาวอย่างน้อย 6 ตัวอักษร');
+      await api('saveSettings', { admin_user: u, admin_pass: p1 });
+      $('#tU').value = $('#tP1').value = $('#tP2').value = '';
+      toast('เปลี่ยนข้อมูลเข้าระบบแล้ว', 'ok');
+    }));
+  };
+
+  boot();
+})();

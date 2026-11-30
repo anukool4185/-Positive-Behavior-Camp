@@ -1,0 +1,214 @@
+/* โหมดทดลอง: จำลองการทำงานของ Apps Script ในเบราว์เซอร์ (ข้อมูลเก็บใน localStorage ของเครื่องนี้) */
+(function () {
+  const KEY = 'ca_demo_db_v1';
+  const IMG = {}; // รูปเก็บในหน่วยความจำเท่านั้น
+  const pad = (n, l) => String(n).padStart(l, '0');
+  const now = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1, 2)}-${pad(d.getDate(), 2)} ${pad(d.getHours(), 2)}:${pad(d.getMinutes(), 2)}:${pad(d.getSeconds(), 2)}`; };
+  const today = () => now().slice(0, 10);
+  const normPhone = (p) => { let s = String(p || '').replace(/\D/g, ''); if (s.length === 9 && s[0] !== '0') s = '0' + s; return s; };
+  const ids = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const name = (s) => (s.first_name + ' ' + s.last_name).trim();
+  const pub = (s) => ({ student_id: s.student_id, name: name(s), grade: s.grade, room: s.room });
+  const yearOf = (no) => { const m = String(no).match(/^[A-Z]+-(\d{4})-/); return m ? +m[1] : 0; };
+  const be = (d) => +String(d || today()).slice(0, 4) + 543;
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+
+  function seed() {
+    const y = new Date().getFullYear();
+    const st = [
+      ['10001', 'สมชาย', 'ใจดี', 'ม.1', '1', '0812345678', 'staff'],
+      ['10002', 'สมหญิง', 'รักเรียน', 'ม.1', '1', '0898765432', 'viewer'],
+      ['10003', 'ธนากร', 'มีสุข', 'ม.1', '2', '', 'viewer'],
+      ['10004', 'ปิยะนุช', 'แสงทอง', 'ม.2', '1', '', 'viewer'],
+      ['10005', 'วรวุฒิ', 'ศรีสวัสดิ์', 'ม.2', '1', '', 'viewer'],
+      ['10006', 'กมลชนก', 'บุญมา', 'ม.2', '3', '', 'viewer'],
+      ['10007', 'ณัฐพล', 'ทองคำ', 'ม.3', '1', '', 'viewer'],
+      ['10008', 'พิมพ์ชนก', 'วงศ์ใหญ่', 'ม.3', '2', '', 'viewer'],
+      ['10009', 'อนุชา', 'พรหมมา', 'ม.3', '2', '', 'viewer'],
+      ['10010', 'ศิริพร', 'จันทร์เพ็ญ', 'ม.4', '1', '', 'viewer'],
+    ].map((r) => ({ student_id: r[0], first_name: r[1], last_name: r[2], grade: r[3], room: r[4], phone: r[5], role: r[6], phone_set_at: '', updated_at: '' }));
+    const inc = [
+      ['10002', 'นางสมใจ รักเรียน', 500, `${y}-${pad(Math.max(1, new Date().getMonth()), 2)}-05`],
+      ['10004', 'นายประยุทธ แสงทอง', 500, `${y}-${pad(Math.max(1, new Date().getMonth()), 2)}-06`],
+      ['10007', 'นางมาลี ทองคำ', 500, `${y}-${pad(new Date().getMonth() + 1, 2)}-02`],
+    ].map((r, i) => {
+      const s = st.find((x) => x.student_id === r[0]);
+      return { receipt_no: `IN-${y + 543}-${pad(i + 1, 4)}`, date: r[3], student_id: s.student_id, student_name: name(s), grade: s.grade, room: s.room, parent_name: r[1], item: 'ค่าเข้าร่วมกิจกรรมค่ายปรับพฤติกรรม', amount: r[2], method: 'เงินสด', note: '', folder_id: '', folder_url: '', image_count: 0, recorded_by: 'สมชาย ใจดี', created_at: r[3] + ' 09:0' + i + ':00', updated_at: '', status: 'active', cancel_reason: '' };
+    });
+    const exp = [
+      ['ค่าอาหารกลางวัน 40 ชุด', 'ร้านป้าแดง', 'ค่าอาหาร', 1200, `${y}-${pad(new Date().getMonth() + 1, 2)}-03`],
+      ['ป้ายไวนิลค่าย', 'ร้านพิมพ์ดี', 'วัสดุอุปกรณ์', 450, `${y}-${pad(new Date().getMonth() + 1, 2)}-04`],
+    ].map((r, i) => ({ receipt_no: `EX-${y + 543}-${pad(i + 1, 4)}`, date: r[4], item: r[0], payee: r[1], category: r[2], amount: r[3], note: '', folder_id: '', folder_url: '', image_count: 0, recorded_by: 'สมชาย ใจดี', created_at: r[4] + ' 10:00:00', updated_at: '', status: 'active', cancel_reason: '' }));
+    return {
+      settings: { school_name: 'โรงเรียนตัวอย่างวิทยา', camp_name: 'ค่ายปรับพฤติกรรมนักเรียน', group_name: 'กลุ่มบริหารงานกิจการนักเรียน', address: '', logo_data: '', admin_user: 'admin', admin_pass: 'admin123' },
+      students: st,
+      parents: [{ parent_id: 'P1', first_name: 'สมใจ', last_name: 'รักเรียน', phone: '0811111111', student_ids: '10002', created_at: now() }],
+      income: inc, expense: exp,
+      categories: ['ค่าอาหาร', 'ค่าเดินทาง', 'วัสดุอุปกรณ์', 'ค่าวิทยากร', 'ค่าสถานที่'],
+      sessions: {},
+    };
+  }
+  let db;
+  try { db = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+  if (!db) db = seed();
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) {} };
+  save();
+
+  const err = (m) => { throw new Error(m); };
+  const findSt = (id) => db.students.find((s) => s.student_id === String(id || '').trim());
+  const pubSettings = () => { const s = db.settings; return { school_name: s.school_name, camp_name: s.camp_name, group_name: s.group_name, address: s.address, logo_data: s.logo_data }; };
+  const newSess = (sess) => { const t = 'demo-' + Math.random().toString(36).slice(2); db.sessions[t] = sess; save(); return { token: t, user: sess }; };
+  const stSess = (s) => newSess({ type: 'student', id: s.student_id, name: name(s), role: s.role === 'staff' ? 'staff' : 'viewer', studentIds: [s.student_id], detail: s.grade + '/' + s.room });
+  const paSess = (p) => newSess({ type: 'parent', id: p.parent_id, name: p.first_name + ' ' + p.last_name, role: 'viewer', studentIds: ids(p.student_ids), detail: 'ผู้ปกครอง' });
+  const tbl = (t) => (t === 'expense' ? db.expense : db.income);
+  const nextNo = (list, pre, y) => { const p = `${pre}-${y}-`; let mx = 0; list.forEach((r) => { if (r.receipt_no.indexOf(p) === 0) mx = Math.max(mx, parseInt(r.receipt_no.slice(p.length), 10)); }); return p + pad(mx + 1, 4); };
+  const images = (no) => (IMG[no] || []).map((im, i) => ({ id: im.id, name: `${no}(${i + 1}).jpg`, idx: i + 1, thumb: im.data, url: im.data }));
+  const attach = (row, imgs) => {
+    row.folder_id = 'demo-' + row.receipt_no;
+    row.folder_url = 'https://drive.google.com/drive/folders/DEMO-' + row.receipt_no;
+    IMG[row.receipt_no] = (IMG[row.receipt_no] || []).concat((imgs || []).map((d) => ({ id: 'img' + Math.random().toString(36).slice(2), data: d })));
+    row.image_count = IMG[row.receipt_no].length;
+  };
+
+  const R = {
+    publicInfo: () => ({ settings: pubSettings() }),
+    login: (d) => {
+      const s = findSt(d.student_id); if (!s) err('ไม่พบรหัสนักเรียนนี้ในระบบ');
+      const ph = normPhone(d.phone); if (ph.length < 9) err('กรุณากรอกเบอร์โทรให้ถูกต้อง');
+      if (s.phone && s.phone === ph) return stSess(s);
+      const p = db.parents.find((x) => x.phone === ph && ids(x.student_ids).includes(s.student_id));
+      if (p) return paSess(p);
+      if (!s.phone) return { needConfirm: true, student: pub(s), phone: ph };
+      err('รหัสผ่าน (เบอร์โทร) ไม่ถูกต้อง');
+    },
+    confirmStudentPhone: (d) => { const s = findSt(d.student_id); if (!s) err('ไม่พบรหัสนักเรียน'); if (s.phone) err('รหัสนักเรียนนี้ตั้งเบอร์โทรไว้แล้ว'); s.phone = normPhone(d.phone); s.phone_set_at = now(); return stSess(s); },
+    adminLogin: (d) => { if (d.username !== db.settings.admin_user || d.password !== db.settings.admin_pass) err('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง'); return newSess({ type: 'admin', id: 'admin', name: 'ผู้ดูแลระบบ', role: 'admin', studentIds: [] }); },
+    lookupStudent: (d) => { const s = findSt(d.student_id); if (!s) err('ไม่พบรหัสนักเรียนนี้ในระบบ'); return pub(s); },
+    registerParent: (d) => {
+      const s = findSt(d.student_id); if (!s) err('ไม่พบรหัสนักเรียนนี้ในระบบ');
+      const ph = normPhone(d.phone);
+      let p = db.parents.find((x) => x.phone === ph);
+      if (p) { const l = ids(p.student_ids); if (!l.includes(s.student_id)) l.push(s.student_id); p.student_ids = l.join(','); p.first_name = d.first_name; p.last_name = d.last_name; }
+      else { p = { parent_id: 'P' + Date.now(), first_name: d.first_name, last_name: d.last_name, phone: ph, student_ids: s.student_id, created_at: now() }; db.parents.push(p); }
+      return paSess(p);
+    },
+    logout: (d, sess, t) => { delete db.sessions[t]; return true; },
+    bootstrap: (d, sess) => {
+      const yrs = new Set([new Date().getFullYear() + 543]);
+      db.income.concat(db.expense).forEach((r) => yrs.add(yearOf(r.receipt_no)));
+      const o = { user: sess, settings: pubSettings(), categories: db.categories.slice(), years: [...yrs].sort((a, b) => b - a) };
+      if (sess.role !== 'viewer') {
+        o.students = db.students.map(pub);
+        o.parentsByStudent = {};
+        db.parents.forEach((p) => ids(p.student_ids).forEach((id) => (o.parentsByStudent[id] = o.parentsByStudent[id] || []).push(p.first_name + ' ' + p.last_name)));
+      }
+      o.myStudents = db.students.filter((s) => (sess.studentIds || []).includes(s.student_id)).map(pub);
+      return o;
+    },
+    listIncome: (d, sess) => {
+      const staff = sess.role !== 'viewer';
+      return db.income.filter((r) => !d.year || yearOf(r.receipt_no) === +d.year).map((r) => {
+        const o = clone(r); o.mine = (sess.studentIds || []).includes(r.student_id);
+        if (!staff && !o.mine) { o.parent_name = ''; o.folder_url = ''; o.note = ''; }
+        return o;
+      }).reverse();
+    },
+    listExpense: (d) => db.expense.filter((r) => !d.year || yearOf(r.receipt_no) === +d.year).map(clone).reverse(),
+    myReceipts: (d, sess) => db.income.filter((r) => (sess.studentIds || []).includes(r.student_id)).map(clone).reverse(),
+    getReceipt: (d, sess) => {
+      const r = tbl(d.type).find((x) => x.receipt_no === d.receipt_no); if (!r) err('ไม่พบใบเสร็จ');
+      if (d.type !== 'expense' && sess.role === 'viewer' && !(sess.studentIds || []).includes(r.student_id)) err('ดูได้เฉพาะใบเสร็จของตนเอง');
+      const o = clone(r); o.images = images(r.receipt_no); return o;
+    },
+    receiptsBatch: (d) => tbl(d.type).filter((r) => yearOf(r.receipt_no) === +d.year && r.status !== 'cancelled').map(clone),
+    addMyStudent: (d, sess) => {
+      if (sess.type !== 'parent') err('สำหรับผู้ปกครองเท่านั้น');
+      const s = findSt(d.student_id); if (!s) err('ไม่พบรหัสนักเรียนนี้ในระบบ');
+      const p = db.parents.find((x) => x.parent_id === sess.id); const l = ids(p.student_ids); if (!l.includes(s.student_id)) l.push(s.student_id); p.student_ids = l.join(',');
+      return { studentIds: l };
+    },
+    saveIncome: (d, sess) => {
+      const s = findSt(d.student_id); if (!s) err('ไม่พบรหัสนักเรียน'); if (!(d.amount > 0)) err('จำนวนเงินต้องมากกว่า 0');
+      const date = d.date || today();
+      const r = { receipt_no: nextNo(db.income, 'IN', be(date)), date, student_id: s.student_id, student_name: name(s), grade: s.grade, room: s.room, parent_name: d.parent_name || '', item: d.item, amount: +d.amount, method: d.method, note: d.note || '', folder_id: '', folder_url: '', image_count: 0, recorded_by: sess.name, created_at: now(), updated_at: '', status: 'active', cancel_reason: '' };
+      attach(r, d.images); db.income.push(r); return clone(r);
+    },
+    updateIncome: (d, sess) => {
+      const r = db.income.find((x) => x.receipt_no === d.receipt_no); if (!r) err('ไม่พบใบเสร็จ');
+      if (d.student_id && d.student_id !== r.student_id) { const s = findSt(d.student_id); if (!s) err('ไม่พบรหัสนักเรียน'); Object.assign(r, { student_id: s.student_id, student_name: name(s), grade: s.grade, room: s.room }); }
+      ['date', 'parent_name', 'item', 'method', 'note'].forEach((k) => d[k] !== undefined && (r[k] = d[k]));
+      if (d.amount !== undefined) { if (!(d.amount > 0)) err('จำนวนเงินต้องมากกว่า 0'); r.amount = +d.amount; }
+      r.updated_at = now() + ' โดย ' + sess.name; return clone(r);
+    },
+    saveExpense: (d, sess) => {
+      if (!(d.amount > 0)) err('จำนวนเงินต้องมากกว่า 0');
+      const date = d.date || today();
+      const r = { receipt_no: nextNo(db.expense, 'EX', be(date)), date, item: d.item, payee: d.payee, category: d.category, amount: +d.amount, note: d.note, folder_id: '', folder_url: '', image_count: 0, recorded_by: sess.name, created_at: now(), updated_at: '', status: 'active', cancel_reason: '' };
+      attach(r, d.images); db.expense.push(r); return clone(r);
+    },
+    updateExpense: (d, sess) => {
+      const r = db.expense.find((x) => x.receipt_no === d.receipt_no); if (!r) err('ไม่พบใบเสร็จ');
+      ['date', 'item', 'payee', 'category', 'note'].forEach((k) => d[k] !== undefined && (r[k] = d[k]));
+      if (d.amount !== undefined) r.amount = +d.amount;
+      r.updated_at = now() + ' โดย ' + sess.name; return clone(r);
+    },
+    addImages: (d) => { const r = tbl(d.type).find((x) => x.receipt_no === d.receipt_no); attach(r, d.images); return images(r.receipt_no); },
+    deleteImage: (d) => { const r = tbl(d.type).find((x) => x.receipt_no === d.receipt_no); IMG[r.receipt_no] = (IMG[r.receipt_no] || []).filter((i) => i.id !== d.file_id); r.image_count = IMG[r.receipt_no].length; return images(r.receipt_no); },
+    replaceImage: (d) => { const r = tbl(d.type).find((x) => x.receipt_no === d.receipt_no); const im = (IMG[r.receipt_no] || []).find((i) => i.id === d.file_id); if (im) im.data = d.image; return images(r.receipt_no); },
+    listStudents: () => clone(db.students),
+    saveStudent: (d) => {
+      const orig = d.original_id || d.student_id; const ex = findSt(orig);
+      if (orig !== d.student_id && findSt(d.student_id)) err('รหัสนักเรียนนี้มีอยู่แล้ว');
+      const v = { student_id: d.student_id, first_name: d.first_name, last_name: d.last_name, grade: d.grade, room: d.room };
+      if (ex) { Object.assign(ex, v); if (d.phone) ex.phone = normPhone(d.phone); return clone(ex); }
+      const o = Object.assign(v, { phone: normPhone(d.phone), role: 'viewer', phone_set_at: '', updated_at: now() }); db.students.push(o); return clone(o);
+    },
+    deleteStudent: (d) => { db.students = db.students.filter((s) => s.student_id !== d.student_id); return true; },
+    importStudents: (d) => {
+      let added = 0, updated = 0, skipped = 0;
+      (d.rows || []).forEach((r) => {
+        const id = String(r.student_id || '').trim(); if (!id) { skipped++; return; }
+        const ex = findSt(id);
+        if (ex) { if (d.mode === 'skip') { skipped++; return; } ['first_name', 'last_name', 'grade', 'room'].forEach((k) => r[k] && (ex[k] = r[k])); if (r.phone) ex.phone = normPhone(r.phone); updated++; }
+        else { db.students.push({ student_id: id, first_name: r.first_name || '', last_name: r.last_name || '', grade: r.grade || '', room: r.room || '', phone: normPhone(r.phone), role: 'viewer', phone_set_at: '', updated_at: now() }); added++; }
+      });
+      return { added, updated, skipped, total: db.students.length };
+    },
+    setRole: (d) => { const s = findSt(d.student_id); s.role = d.role === 'staff' ? 'staff' : 'viewer'; return clone(s); },
+    resetPhone: (d) => { const s = findSt(d.student_id); s.phone = ''; return clone(s); },
+    listParents: () => clone(db.parents),
+    deleteParent: (d) => { db.parents = db.parents.filter((p) => p.parent_id !== d.parent_id); return true; },
+    saveCategory: (d) => { if (d.original) { const i = db.categories.indexOf(d.original); if (i >= 0) db.categories[i] = d.name; } else if (!db.categories.includes(d.name)) db.categories.push(d.name); return db.categories.slice(); },
+    deleteCategory: (d) => { db.categories = db.categories.filter((c) => c !== d.name); return db.categories.slice(); },
+    saveSettings: (d) => { ['school_name', 'camp_name', 'group_name', 'address'].forEach((k) => d[k] !== undefined && (db.settings[k] = d[k])); if (d.admin_user) db.settings.admin_user = d.admin_user; if (d.admin_pass) db.settings.admin_pass = d.admin_pass; return pubSettings(); },
+    uploadLogo: (d) => { db.settings.logo_data = d.image || ''; return pubSettings(); },
+  };
+  const PUBLIC = ['publicInfo', 'login', 'confirmStudentPhone', 'adminLogin', 'lookupStudent', 'registerParent'];
+  const STAFF = ['saveIncome', 'updateIncome', 'cancelIncome', 'saveExpense', 'updateExpense', 'cancelExpense', 'addImages', 'deleteImage', 'replaceImage', 'receiptsBatch'];
+  R.cancelIncome = (d, s) => cancel('income', d, s);
+  R.cancelExpense = (d, s) => cancel('expense', d, s);
+  function cancel(t, d, sess) {
+    const r = tbl(t).find((x) => x.receipt_no === d.receipt_no); if (!r) err('ไม่พบใบเสร็จ');
+    if (d.restore) { r.status = 'active'; r.cancel_reason = ''; } else { r.status = 'cancelled'; r.cancel_reason = (d.reason || '') + ' (' + sess.name + ' ' + now() + ')'; }
+    return clone(r);
+  }
+
+  window.DemoAPI = {
+    async call(action, data, token) {
+      await new Promise((r) => setTimeout(r, 120 + Math.random() * 180));
+      const fn = R[action]; if (!fn) err('ไม่รู้จักคำสั่ง ' + action);
+      let sess = null;
+      if (!PUBLIC.includes(action)) {
+        sess = db.sessions[token]; if (!sess) err('SESSION_EXPIRED');
+        if (sess.type === 'student') { const s = findSt(sess.id); sess.role = s && s.role === 'staff' ? 'staff' : 'viewer'; }
+        if (sess.type === 'parent') { const p = db.parents.find((x) => x.parent_id === sess.id); if (p) sess.studentIds = ids(p.student_ids); }
+        if (STAFF.includes(action) && sess.role === 'viewer') err('ไม่มีสิทธิ์จัดการรายการนี้');
+        if (!STAFF.includes(action) && /^(listStudents|saveStudent|deleteStudent|importStudents|setRole|resetPhone|listParents|deleteParent|saveCategory|deleteCategory|saveSettings|uploadLogo)$/.test(action) && sess.role !== 'admin') err('เฉพาะผู้ดูแลระบบ');
+      }
+      const out = fn(clone(data || {}), sess, token);
+      save();
+      return out === undefined ? null : clone(out);
+    },
+    reset() { localStorage.removeItem(KEY); location.reload(); },
+  };
+})();
