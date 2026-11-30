@@ -17,6 +17,7 @@
   };
   const DEFAULT_LOGO = 'img/logo.png';
   const METHODS = ['เงินสด', 'โอนเงิน', 'อื่นๆ'];
+  const METHOD_LABEL = 'วิธีการสนับสนุนกิจกรรม';
 
   // ================= Helpers =================
   const $ = (s, r = document) => r.querySelector(s);
@@ -63,6 +64,14 @@
     return s;
   }
   function classOf(o) { return [o.grade, o.room].filter(Boolean).join('/'); }
+  /** รายการในบิลรายจ่าย (รองรับข้อมูลแบบเดิมที่มีรายการเดียว) */
+  function expLines(r) {
+    try {
+      const a = JSON.parse(r.items || '');
+      if (Array.isArray(a) && a.length) return a.map((l) => ({ item: l.item || '', category: l.category || '', amount: Number(l.amount) || 0 }));
+    } catch (e) {}
+    return [{ item: r.item || '', category: r.category || '', amount: Number(r.amount) || 0 }];
+  }
 
   function bahtText(num) {
     const N = ['ศูนย์', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า'];
@@ -127,6 +136,7 @@
     ban: '<circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/>',
     undo: '<path d="M3 7v6h6"/><path d="M3 13a9 9 0 1 0 3-7.7L3 7"/>',
     swap: '<path d="M17 3l4 4-4 4M3 7h18M7 21l-4-4 4-4M21 17H3"/>',
+    camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
     phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/>',
   };
   const ic = (n, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n] || ''}</svg>`;
@@ -345,14 +355,14 @@
       ? `<div><span class="k">ได้รับเงินจาก</span> <b>${esc(r.parent_name || '-')}</b> <span style="color:#888">(ผู้ปกครอง)</span></div>
          <div><span class="k">ชื่อนักเรียน</span> <b>${esc(r.student_name)}</b></div>
          <div><span class="k">รหัสนักเรียน</span> ${esc(r.student_id)} &nbsp; <span class="k" style="min-width:0">ชั้น</span> ${esc(classOf(r) || '-')}</div>`
-      : `<div><span class="k">จ่ายให้</span> <b>${esc(r.payee || '-')}</b></div>
-         <div><span class="k">หมวดหมู่</span> ${esc(r.category || '-')}</div>`;
+      : `<div><span class="k">จ่ายให้</span> <b>${esc(r.payee || '-')}</b></div>`;
+    const lines = isIn ? [{ item: r.item, amount: r.amount }] : expLines(r);
     const signs = isIn
       ? `<div class="r-sign"><div class="line">( ${esc(r.parent_name || '..............................')} )</div>ผู้จ่ายเงิน</div>
          <div class="r-sign"><div class="line">( ${esc(r.recorded_by || '..............................')} )</div>ผู้รับเงิน</div>`
       : `<div class="r-sign"><div class="line">( ${esc(r.payee || '..............................')} )</div>ผู้รับเงิน</div>
          <div class="r-sign"><div class="line">( ${esc(r.recorded_by || '..............................')} )</div>ผู้จ่ายเงิน</div>`;
-    return `<div class="receipt">
+    return `<div class="receipt${lines.length > 8 ? ' compact' : ''}">
       ${r.status === 'cancelled' ? '<div class="r-stamp">ยกเลิก</div>' : ''}
       <div class="r-head">
         <img src="${esc(logo())}" alt="">
@@ -365,12 +375,12 @@
       <div class="r-meta"><div>เลขที่ <b class="no">${esc(r.receipt_no)}</b></div><div>วันที่ <b>${thDate(r.date)}</b></div></div>
       <div class="r-box">${box}</div>
       <table>
-        <thead><tr><th style="width:12mm">ลำดับ</th><th>รายการ</th><th class="r-num" style="width:32mm">จำนวนเงิน (บาท)</th></tr></thead>
-        <tbody><tr><td style="text-align:center">1</td><td>${esc(r.item)}</td><td class="r-num">${money(r.amount)}</td></tr></tbody>
-        <tfoot><tr class="r-total"><td colspan="2" style="text-align:right">รวมเงินทั้งสิ้น</td><td class="r-num">${money(r.amount)}</td></tr></tfoot>
+        <thead><tr><th style="width:12mm">ลำดับ</th><th>รายการ</th>${isIn ? '' : '<th style="width:28mm">หมวดหมู่</th>'}<th class="r-num" style="width:30mm">จำนวนเงิน (บาท)</th></tr></thead>
+        <tbody>${lines.map((l, i) => `<tr><td style="text-align:center">${i + 1}</td><td>${esc(l.item)}</td>${isIn ? '' : `<td>${esc(l.category || '-')}</td>`}<td class="r-num">${money(l.amount)}</td></tr>`).join('')}</tbody>
+        <tfoot><tr class="r-total"><td colspan="${isIn ? 2 : 3}" style="text-align:right">รวมเงินทั้งสิ้น</td><td class="r-num">${money(r.amount)}</td></tr></tfoot>
       </table>
       <div class="r-words">( ${bahtText(r.amount)} )</div>
-      <div class="r-note">${isIn ? `ชำระโดย: <b>${esc(r.method || '-')}</b>` : ''}${r.note ? `${isIn ? ' &nbsp;·&nbsp; ' : ''}หมายเหตุ: ${esc(r.note)}` : ''}</div>
+      <div class="r-note">${isIn ? `${METHOD_LABEL}: <b>${esc(r.method || '-')}</b>` : ''}${r.note ? `${isIn ? ' &nbsp;·&nbsp; ' : ''}หมายเหตุ: ${esc(r.note)}` : ''}</div>
       <div class="r-foot">
         <div class="r-qr">${qr ? `<img src="${qr}" alt="QR">สแกนดูหลักฐาน<br>รูปแนบ ${n} รูป` : '<div class="noimg">ไม่มีรูป</div>ไม่มีรูปแนบ'}</div>
         <div class="r-signs">${signs}</div>
@@ -725,7 +735,7 @@
     ae.forEach((r) => { const m = Number(String(r.date).slice(5, 7)); if (m) me[m - 1] += Number(r.amount); });
     const mx = Math.max(1, ...mi, ...me);
     const cats = {};
-    ae.forEach((r) => { const c = r.category || 'ไม่ระบุหมวดหมู่'; cats[c] = (cats[c] || 0) + Number(r.amount); });
+    ae.forEach((r) => expLines(r).forEach((l) => { const c = l.category || 'ไม่ระบุหมวดหมู่'; cats[c] = (cats[c] || 0) + Number(l.amount); }));
     const catList = Object.entries(cats).sort((a, b) => b[1] - a[1]);
     const recent = [...ai.map((r) => ({ ...r, t: 'in' })), ...ae.map((r) => ({ ...r, t: 'ex' }))]
       .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 8);
@@ -823,55 +833,96 @@
     } catch (e) { toast(e.message, 'err'); }
   }
 
-  // ================= Student search dropdown =================
+  // ================= ช่องค้นหาแบบมีรายการให้เลือก =================
   let ddState = null;
   function hideDD() { $('#dropdownRoot').innerHTML = ''; ddState = null; }
   function searchStudents(q) {
     q = q.trim().toLowerCase();
     if (!q) return S.students.slice(0, 30);
-    const starts = [], has = [];
+    const exact = [], starts = [], has = [];
     for (const s of S.students) {
-      if (s.student_id.toLowerCase().startsWith(q) || String(s.first_name || '').toLowerCase().startsWith(q)) starts.push(s);
+      if (s.student_id.toLowerCase() === q) exact.push(s);
+      else if (s.student_id.toLowerCase().startsWith(q) || String(s.first_name || '').toLowerCase().startsWith(q)) starts.push(s);
       else if ((s.student_id + ' ' + s.name + ' ' + (s.last_name || '')).toLowerCase().includes(q)) has.push(s);
       if (starts.length > 40) break;
     }
-    return starts.concat(has).slice(0, 40);
+    return exact.concat(starts, has).slice(0, 40);
   }
-  function attachStudentSearch(input, onPick) {
+  /**
+   * source(q) → [{ html, value }] · onPick(value) · onEnter() เมื่อกด Enter แล้วไม่มีรายการให้เลือก
+   * empty = ข้อความเมื่อไม่พบ (ว่าง = ไม่ต้องแสดงกล่อง)
+   */
+  function attachSearch(input, { source, onPick, onEnter, empty = '' }) {
     const show = () => {
-      const list = searchStudents(input.value);
+      const list = source(input.value) || [];
+      if (!list.length && !empty) { if (ddState && ddState.input === input) hideDD(); return; }
       const r = input.getBoundingClientRect();
       const width = Math.max(r.width, 300);
       const left = Math.min(r.left, window.innerWidth - width - 8);
       const below = window.innerHeight - r.bottom;
       const pos = below > 240 || below > r.top ? `top:${r.bottom + 4}px` : `bottom:${window.innerHeight - r.top + 4}px`;
-      $('#dropdownRoot').innerHTML = `<div class="dd" style="${pos};left:${Math.max(8, left)}px;width:${width}px">${list.length ? list.map((s, i) => `<div class="opt ${i === 0 ? 'hl' : ''}" data-i="${i}"><b>${esc(s.student_id)}</b><span>${esc(s.name)}</span><small>${esc(classOf(s))}</small></div>`).join('') : '<div class="none">ไม่พบนักเรียน</div>'}</div>`;
+      $('#dropdownRoot').innerHTML = `<div class="dd" style="${pos};left:${Math.max(8, left)}px;width:${width}px">${list.length ? list.map((o, i) => `<div class="opt ${i === 0 ? 'hl' : ''}" data-i="${i}">${o.html}</div>`).join('') : `<div class="none">${empty}</div>`}</div>`;
       ddState = { input, list, hl: 0 };
       $$('#dropdownRoot .opt').forEach((o) => o.addEventListener('mousedown', (e) => { e.preventDefault(); pick(list[+o.dataset.i]); }));
     };
-    const pick = (s) => { if (!s) return; hideDD(); onPick(s); };
+    const pick = (o) => { if (!o) return; hideDD(); onPick(o.value); };
     input.addEventListener('focus', show);
     input.addEventListener('input', show);
     input.addEventListener('blur', () => setTimeout(() => { if (ddState && ddState.input === input) hideDD(); }, 120));
     input.addEventListener('keydown', (e) => {
-      if (!ddState || ddState.input !== input) return;
-      const opts = $$('#dropdownRoot .opt');
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const open = ddState && ddState.input === input && ddState.list.length;
+      if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
         e.preventDefault();
+        const opts = $$('#dropdownRoot .opt');
         ddState.hl = Math.max(0, Math.min(opts.length - 1, ddState.hl + (e.key === 'ArrowDown' ? 1 : -1)));
         opts.forEach((o, i) => o.classList.toggle('hl', i === ddState.hl));
         opts[ddState.hl] && opts[ddState.hl].scrollIntoView({ block: 'nearest' });
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        const exact = S.students.find((s) => s.student_id === input.value.trim());
-        pick(exact || ddState.list[ddState.hl]);
+        if (open) pick(ddState.list[ddState.hl]);
+        else { hideDD(); onEnter && onEnter(); }
       } else if (e.key === 'Escape') hideDD();
     });
   }
+  const studentOpt = (s) => ({ value: s, html: `<b>${esc(s.student_id)}</b><span>${esc(s.name)}</span><small>${esc(classOf(s))}</small>` });
+  function attachStudentSearch(input, onPick, onEnter) {
+    attachSearch(input, { source: (q) => searchStudents(q).map(studentOpt), onPick, onEnter, empty: 'ไม่พบนักเรียน' });
+  }
   document.addEventListener('scroll', (e) => { if (ddState && !(e.target.closest && e.target.closest('.dd'))) hideDD(); }, true);
+
+  /** Enter → ไปช่องถัดไป (ใช้กับ input / select) */
+  function enterTo(el, next) {
+    if (!el) return;
+    el.setAttribute('enterkeyhint', 'next');
+    el.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing) return;
+      e.preventDefault();
+      const n = typeof next === 'function' ? next() : next;
+      if (n) n.focus();
+    });
+  }
 
   function thumbsHTML(imgs) {
     return imgs.map((d, i) => `<div class="th"><img src="${d}" alt=""><button type="button" data-rm="${i}" title="ลบ">×</button></div>`).join('');
+  }
+  /** ปุ่มแนบรูป: ถ่ายด้วยกล้อง / เลือกจากเครื่อง */
+  function photoButtonsHTML(size = 'sm') {
+    return `<div class="photo-btns"><button type="button" class="btn ${size} ghost" data-cam>${ic('camera')} ถ่ายรูป</button><button type="button" class="btn ${size} ghost" data-gal>${ic('image')} เลือกรูป</button>
+      <input type="file" accept="image/*" capture="environment" data-camf hidden><input type="file" accept="image/*" multiple data-galf hidden></div>`;
+  }
+  function bindPhotoButtons(root, onFiles, onNext) {
+    const cam = $('[data-cam]', root), gal = $('[data-gal]', root), camf = $('[data-camf]', root), galf = $('[data-galf]', root);
+    cam.onclick = () => camf.click();
+    gal.onclick = () => galf.click();
+    [camf, galf].forEach((f) => (f.onchange = async () => {
+      if (!f.files.length) return;
+      try { await onFiles(f.files); } catch (err) { toast(err.message, 'err'); }
+      f.value = '';
+    }));
+    [cam, gal].forEach((b) => b.addEventListener('keydown', (e) => {
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowRight' && b === gal) && onNext) { e.preventDefault(); onNext(); }
+    }));
+    return cam;
   }
 
   // ================= Income entry (multi-row) =================
@@ -879,17 +930,22 @@
     if (!S.students.length) { toast('ยังไม่มีข้อมูลนักเรียนในระบบ กรุณาให้แอดมินนำเข้าก่อน', 'err'); return; }
     const rows = [];
     let seq = 0;
+    // คู่ ผู้ปกครอง → นักเรียน สำหรับค้นหาจากชื่อผู้ปกครอง
+    const stuMap = {}; S.students.forEach((s) => (stuMap[s.student_id] = s));
+    const pairs = [];
+    Object.keys(S.parentsByStudent).forEach((id) => (S.parentsByStudent[id] || []).forEach((p) => { if (stuMap[id]) pairs.push({ parent: p, student: stuMap[id] }); }));
     const m = modal({
       title: `${ic('in').replace('<svg', '<svg style="width:22px;vertical-align:-5px;color:var(--mint-d)"')} บันทึกรายรับ`, size: 'xl', dismissable: false,
       body: `<div class="entry-defaults"><div class="grid4">
           <div class="field"><label>วันที่รับเงิน</label><input type="date" class="input" id="eDate" value="${todayISO()}"></div>
           <div class="field"><label>รายการ (ค่าเริ่มต้น)</label><input class="input" id="eItem" value="ค่าเข้าร่วมกิจกรรมค่ายปรับพฤติกรรม"></div>
           <div class="field"><label>จำนวนเงิน (ค่าเริ่มต้น)</label><input type="number" class="input" id="eAmt" min="0" step="0.01" placeholder="0.00"></div>
-          <div class="field"><label>วิธีชำระ (ค่าเริ่มต้น)</label><select class="input" id="eMethod">${METHODS.map((x) => `<option>${x}</option>`).join('')}</select></div>
-        </div><div class="small" style="padding-bottom:12px">ค่าเริ่มต้นจะถูกใส่ให้ทุกแถวที่เพิ่มใหม่ · แต่ละแถวจะออกใบเสร็จ 1 ใบต่อนักเรียน 1 คน</div></div>
+          <div class="field"><label>${METHOD_LABEL} (ค่าเริ่มต้น)</label><select class="input" id="eMethod">${METHODS.map((x) => `<option>${x}</option>`).join('')}</select></div>
+        </div><div class="small" style="padding-bottom:12px">ค่าเริ่มต้นจะถูกใส่ให้ทุกแถวที่เพิ่มใหม่ · แต่ละแถวออกใบเสร็จ 1 ใบต่อนักเรียน 1 คน · กด <b>Enter</b> เพื่อไปช่องถัดไป ·
+          ค้นหาจาก<b>ชื่อผู้ปกครอง</b>ก่อนก็ได้ ระบบจะแสดงนักเรียนที่ผูกไว้ให้เลือก</div></div>
         <div class="table-wrap"><table class="tbl responsive entry-table"><thead><tr>
-          <th>#</th><th style="min-width:230px">นักเรียน (ค้นหาจากรหัส/ชื่อ)</th><th style="min-width:170px">ชื่อผู้ปกครอง</th><th style="min-width:170px">รายการ</th>
-          <th style="min-width:110px">จำนวนเงิน</th><th style="min-width:110px">วิธีชำระ</th><th style="min-width:130px">หมายเหตุ</th><th style="min-width:120px">รูปแนบ</th><th></th></tr></thead>
+          <th>#</th><th style="min-width:230px">นักเรียน (ค้นหาจากรหัส/ชื่อ)</th><th style="min-width:190px">ชื่อผู้ปกครอง</th><th style="min-width:170px">รายการ</th>
+          <th style="min-width:110px">จำนวนเงิน</th><th style="min-width:130px">${METHOD_LABEL}</th><th style="min-width:130px">หมายเหตุ</th><th style="min-width:190px">รูปแนบ</th><th></th></tr></thead>
           <tbody id="eBody"></tbody></table></div>
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:12px">
           <button class="btn soft" id="eAdd">${ic('plus')} เพิ่มแถว</button>
@@ -903,52 +959,88 @@
       $('#eSum', m.el).textContent = money(sum(valid));
       $$('tr', body).forEach((tr, i) => { $('.rowno', tr).textContent = i + 1; });
     };
+    // ไปแถวถัดไป (สร้างใหม่ถ้าเป็นแถวสุดท้าย)
+    const nextRowStudent = (row) => {
+      const i = rows.indexOf(row);
+      const tr = i < rows.length - 1 ? $(`tr[data-key="${rows[i + 1].key}"]`, body) : addRow();
+      const inp = $('[data-f=stu]', tr); inp.focus(); inp.scrollIntoView({ block: 'nearest' });
+    };
     const addRow = () => {
-      const row = { key: ++seq, student: null, parent: '', item: $('#eItem', m.el).value, amount: $('#eAmt', m.el).value, method: $('#eMethod', m.el).value, note: '', images: [] };
+      const row = { key: ++seq, student: null, parent: '', parentAuto: false, item: $('#eItem', m.el).value, amount: $('#eAmt', m.el).value, method: $('#eMethod', m.el).value, note: '', images: [] };
       rows.push(row);
       const tr = document.createElement('tr');
       tr.dataset.key = row.key;
       tr.innerHTML = `<td class="rowno" data-label="#"></td>
         <td data-label="นักเรียน"><input class="input sm" data-f="stu" placeholder="พิมพ์รหัสหรือชื่อ..." autocomplete="off"><div data-picked></div></td>
-        <td data-label="ชื่อผู้ปกครอง"><input class="input sm" data-f="parent" list="pl${row.key}" placeholder="ชื่อ-นามสกุลผู้ปกครอง"><datalist id="pl${row.key}"></datalist></td>
+        <td data-label="ชื่อผู้ปกครอง"><input class="input sm" data-f="parent" placeholder="ชื่อผู้ปกครอง (ค้นหาได้)" autocomplete="off"></td>
         <td data-label="รายการ"><input class="input sm" data-f="item" value="${esc(row.item)}"></td>
         <td data-label="จำนวนเงิน"><input class="input sm" data-f="amount" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(row.amount)}" placeholder="0.00"></td>
-        <td data-label="วิธีชำระ"><select class="input sm" data-f="method">${METHODS.map((x) => `<option ${x === row.method ? 'selected' : ''}>${x}</option>`).join('')}</select></td>
+        <td data-label="${METHOD_LABEL}"><select class="input sm" data-f="method">${METHODS.map((x) => `<option ${x === row.method ? 'selected' : ''}>${x}</option>`).join('')}</select></td>
         <td data-label="หมายเหตุ"><input class="input sm" data-f="note"></td>
-        <td data-label="รูปแนบ"><label class="btn sm ghost att-btn">${ic('image')} แนบรูป<input type="file" accept="image/*" multiple data-f="files"></label><div class="thumbs" data-thumbs></div></td>
+        <td data-label="รูปแนบ">${photoButtonsHTML()}<div class="thumbs" data-thumbs></div></td>
         <td data-label=""><button class="btn icon sm danger-soft" data-del title="ลบแถว">${ic('trash')}</button></td>`;
       body.appendChild(tr);
-      const stuIn = $('[data-f=stu]', tr), picked = $('[data-picked]', tr), parentIn = $('[data-f=parent]', tr);
-      attachStudentSearch(stuIn, (s) => {
+      const f = (k) => $(`[data-f=${k}]`, tr);
+      const stuIn = f('stu'), picked = $('[data-picked]', tr), parentIn = f('parent');
+
+      const setStudent = (s, fromParent) => {
         row.student = s;
         stuIn.value = `${s.student_id} ${s.name}`;
         const dup = rows.filter((r) => r !== row && r.student && r.student.student_id === s.student_id).length;
         picked.innerHTML = `<span class="stu-picked">${ic('check').replace('<svg', '<svg style="width:14px"')} ชั้น ${esc(classOf(s) || '-')}</span>${dup ? ' <span class="stu-picked err">ซ้ำกับแถวอื่น</span>' : ''}`;
-        const ps = S.parentsByStudent[s.student_id] || [];
-        $(`#pl${row.key}`, tr).innerHTML = ps.map((p) => `<option value="${esc(p)}">`).join('');
-        if (!parentIn.value && ps.length) { parentIn.value = ps[0]; row.parent = ps[0]; }
         updateSum();
-        parentIn.focus();
-      });
+        if (fromParent) return;
+        const ps = S.parentsByStudent[s.student_id] || [];
+        if (!parentIn.value || row.parentAuto) { parentIn.value = ps[0] || ''; row.parent = parentIn.value; row.parentAuto = !!ps[0]; }
+        // ผู้ปกครอง 1 คน → ข้ามไปช่องรายการ · หลายคนหรือยังไม่มี → ไปช่องผู้ปกครองเพื่อเลือก/พิมพ์
+        (ps.length === 1 ? f('item') : parentIn).focus();
+      };
+      attachStudentSearch(stuIn, (s) => setStudent(s));
       stuIn.addEventListener('input', () => { if (row.student) { row.student = null; picked.innerHTML = ''; updateSum(); } });
       stuIn.addEventListener('blur', () => setTimeout(() => {
         if (!row.student && stuIn.value.trim()) picked.innerHTML = '<span class="stu-picked err">ยังไม่ได้เลือกนักเรียนจากรายการ</span>';
       }, 200));
-      parentIn.oninput = () => (row.parent = parentIn.value);
-      $('[data-f=item]', tr).oninput = (e) => (row.item = e.target.value);
-      $('[data-f=amount]', tr).oninput = (e) => { row.amount = e.target.value; updateSum(); };
-      $('[data-f=method]', tr).onchange = (e) => (row.method = e.target.value);
-      $('[data-f=note]', tr).oninput = (e) => (row.note = e.target.value);
+
+      attachSearch(parentIn, {
+        source: (q) => {
+          q = q.trim().toLowerCase();
+          if (row.student) {
+            const ps = S.parentsByStudent[row.student.student_id] || [];
+            const list = q && q !== String(row.parent).toLowerCase() ? ps.filter((p) => p.toLowerCase().includes(q)) : ps;
+            return list.map((p) => ({ value: { parent: p, student: row.student }, html: `<span>${esc(p)}</span><small>ผู้ปกครองของ ${esc(row.student.name)}</small>` }));
+          }
+          if (!q) return [];
+          return pairs.filter((x) => x.parent.toLowerCase().includes(q)).slice(0, 40)
+            .map((x) => ({ value: x, html: `<span><b style="min-width:0;color:var(--text)">${esc(x.parent)}</b> → ${esc(x.student.name)} <span class="small">(${esc(x.student.student_id)})</span></span><small>${esc(classOf(x.student))}</small>` }));
+        },
+        onPick: (x) => {
+          parentIn.value = x.parent; row.parent = x.parent; row.parentAuto = false;
+          if (!row.student || row.student.student_id !== x.student.student_id) setStudent(x.student, true);
+          f('item').focus();
+        },
+        onEnter: () => f('item').focus(),
+      });
+      parentIn.addEventListener('input', () => { row.parent = parentIn.value; row.parentAuto = false; });
+      parentIn.setAttribute('enterkeyhint', 'next');
+
+      f('item').oninput = (e) => (row.item = e.target.value);
+      f('amount').oninput = (e) => { row.amount = e.target.value; row._autoAmt = false; updateSum(); };
+      f('method').onchange = (e) => { row.method = e.target.value; f('note').focus(); };
+      f('note').oninput = (e) => (row.note = e.target.value);
+      // ลำดับ Enter: นักเรียน → (ผู้ปกครอง) → รายการ → จำนวนเงิน → วิธีการสนับสนุน → หมายเหตุ → แนบรูป
+      enterTo(f('item'), f('amount'));
+      enterTo(f('amount'), f('method'));
+      enterTo(f('method'), f('note'));
       const thumbs = $('[data-thumbs]', tr);
       const drawThumbs = () => {
         thumbs.innerHTML = thumbsHTML(row.images);
         $$('[data-rm]', thumbs).forEach((b) => (b.onclick = () => { row.images.splice(+b.dataset.rm, 1); drawThumbs(); }));
       };
-      $('[data-f=files]', tr).onchange = async (e) => {
-        try { row.images.push(...(await filesToDataUrls(e.target.files))); drawThumbs(); }
-        catch (err) { toast(err.message, 'err'); }
-        e.target.value = '';
-      };
+      const camBtn = bindPhotoButtons(tr, async (files) => {
+        row.images.push(...(await filesToDataUrls(files))); drawThumbs();
+        nextRowStudent(row); // แนบรูปเสร็จ → ไปแถวถัดไป
+      }, () => nextRowStudent(row));
+      enterTo(f('note'), camBtn);
       $('[data-del]', tr).onclick = () => {
         rows.splice(rows.indexOf(row), 1); tr.remove();
         if (!rows.length) addRow();
@@ -1031,7 +1123,7 @@
         <div class="grid2"><div class="field"><label>วันที่</label><input type="date" class="input" id="uDate" value="${esc(r.date)}"></div>
           <div class="field"><label>จำนวนเงิน</label><input type="number" step="0.01" class="input" id="uAmt" value="${esc(r.amount)}"></div></div>
         <div class="field"><label>รายการ</label><input class="input" id="uItem" value="${esc(r.item)}"></div>
-        <div class="grid2"><div class="field"><label>วิธีชำระ</label><select class="input" id="uMet">${METHODS.map((x) => `<option ${x === r.method ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+        <div class="grid2"><div class="field"><label>${METHOD_LABEL}</label><select class="input" id="uMet">${METHODS.map((x) => `<option ${x === r.method ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
           <div class="field"><label>หมายเหตุ</label><input class="input" id="uNote" value="${esc(r.note)}"></div></div>
         <div class="small">เลขที่ใบเสร็จจะไม่เปลี่ยน · จัดการรูปแนบได้ที่หน้าใบเสร็จ</div>`,
       footer: `<button class="btn ghost" data-c>ยกเลิก</button><button class="btn mint" data-s>${ic('check')} บันทึกการแก้ไข</button>`,
@@ -1059,21 +1151,25 @@
     const { exp } = ok(await loadTx());
     const draw = () => {
       const q = $('#qEx').value.trim().toLowerCase(), st = $('#fSt').value, cat = $('#fCat').value;
-      const list = exp.filter((r) => (!st || (st === 'active' ? active(r) : !active(r))) && (!cat || r.category === cat) &&
+      const list = exp.filter((r) => (!st || (st === 'active' ? active(r) : !active(r))) && (!cat || expLines(r).some((l) => l.category === cat)) &&
         (!q || [r.receipt_no, r.item, r.payee, r.category, r.note].join(' ').toLowerCase().includes(q)));
       $('#exList').innerHTML = list.length ? `<div class="table-wrap"><table class="tbl responsive"><thead><tr>
-          <th>เลขที่</th><th>วันที่</th><th>รายการ</th><th>ผู้รับเงิน/ร้านค้า</th><th>หมวดหมู่</th><th class="num">จำนวนเงิน</th><th>รูป</th><th></th></tr></thead><tbody>
-        ${list.map((r) => `<tr class="${active(r) ? '' : 'cancelled'}">
+          <th>เลขที่</th><th>วันที่</th><th>รายการ</th><th>หมวดหมู่</th><th class="num">จำนวนเงิน</th><th>ผู้รับเงิน/ร้านค้า</th><th>รูป</th><th></th></tr></thead><tbody>
+        ${list.map((r) => {
+          const L = expLines(r);
+          const cats = [...new Set(L.map((l) => l.category).filter(Boolean))];
+          return `<tr class="${active(r) ? '' : 'cancelled'}">
           <td data-label="เลขที่"><span class="no">${esc(r.receipt_no)}</span>${active(r) ? '' : ' <span class="pill pink">ยกเลิก</span>'}</td>
           <td data-label="วันที่">${thDate(r.date, true)}</td>
-          <td data-label="รายการ"><b>${esc(r.item)}</b>${r.note ? `<div class="small">${esc(r.note)}</div>` : ''}</td>
-          <td data-label="ผู้รับเงิน">${esc(r.payee || '-')}</td>
-          <td data-label="หมวดหมู่">${r.category ? `<span class="pill peach">${esc(r.category)}</span>` : '-'}</td>
+          <td data-label="รายการ" style="text-align:left">${L.length > 1 ? `<b>${L.length} รายการ</b><ul class="lines-mini">${L.map((l) => `<li>${esc(l.item)} · ${money(l.amount)}</li>`).join('')}</ul>` : `<b>${esc(L[0].item)}</b>`}${r.note ? `<div class="small">${esc(r.note)}</div>` : ''}</td>
+          <td data-label="หมวดหมู่">${cats.length ? cats.map((c) => `<span class="pill peach" style="margin:1px">${esc(c)}</span>`).join(' ') : '-'}</td>
           <td data-label="จำนวนเงิน" class="num amt-ex">${money(r.amount)}</td>
+          <td data-label="ผู้รับเงิน">${esc(r.payee || '-')}</td>
           <td data-label="รูป"><span class="pill ${r.image_count ? 'mint' : 'gray'}">${ic('image').replace('<svg', '<svg style="width:13px;height:13px;vertical-align:-2px"')} ${r.image_count || 0}</span></td>
           <td class="acts"><button class="btn sm soft" data-view="${esc(r.receipt_no)}">${ic('receipt')} ใบเสร็จ</button>
-            ${canEdit('expense') ? (active(r) ? `<button class="btn icon sm ghost" data-edit="${esc(r.receipt_no)}" title="แก้ไข">${ic('edit')}</button><button class="btn icon sm danger-soft" data-cancel="${esc(r.receipt_no)}" title="ยกเลิก">${ic('ban')}</button>` : `<button class="btn icon sm ghost" data-restore="${esc(r.receipt_no)}" title="คืนสถานะ">${ic('undo')}</button>`) : ''}</td></tr>`).join('')}
-        </tbody><tfoot><tr><td colspan="5" data-label="" style="text-align:right">รวม ${list.filter(active).length} รายการ (ไม่นับที่ยกเลิก)</td><td class="num amt-ex" data-label="ยอดรวม">${money(sum(list.filter(active)))}</td><td colspan="2"></td></tr></tfoot></table></div>`
+            ${canEdit('expense') ? (active(r) ? `<button class="btn icon sm ghost" data-edit="${esc(r.receipt_no)}" title="แก้ไข">${ic('edit')}</button><button class="btn icon sm danger-soft" data-cancel="${esc(r.receipt_no)}" title="ยกเลิก">${ic('ban')}</button>` : `<button class="btn icon sm ghost" data-restore="${esc(r.receipt_no)}" title="คืนสถานะ">${ic('undo')}</button>`) : ''}</td></tr>`;
+        }).join('')}
+        </tbody><tfoot><tr><td colspan="4" data-label="" style="text-align:right">รวม ${list.filter(active).length} บิล (ไม่นับที่ยกเลิก)</td><td class="num amt-ex" data-label="ยอดรวม">${money(sum(list.filter(active)))}</td><td colspan="3"></td></tr></tfoot></table></div>`
         : emptyHTML('ไม่พบรายการรายจ่าย', 'ex');
       $$('[data-view]').forEach((b) => (b.onclick = () => openReceipt('expense', b.dataset.view)));
       $$('[data-edit]').forEach((b) => (b.onclick = () => openExpenseForm(exp.find((x) => x.receipt_no === b.dataset.edit))));
@@ -1085,39 +1181,99 @@
     draw();
   };
 
+  /**
+   * บันทึกรายจ่าย 1 บิล: รายการ หมวดหมู่ จำนวนเงิน (หลายบรรทัด) → หมายเหตุ → แนบรูปบิล → ผู้รับเงิน → บันทึก
+   */
   function openExpenseForm(r) {
     const edit = !!r;
-    r = r || { date: todayISO(), item: '', payee: '', category: '', amount: '', note: '' };
+    r = r || { date: todayISO(), payee: '', note: '' };
+    const lines = edit ? expLines(r).map((l) => Object.assign({}, l)) : [];
     const images = [];
+    let seq = 0;
+    const catOpts = (sel) => `<option value="">— หมวดหมู่ —</option>${S.categories.map((c) => `<option ${c === sel ? 'selected' : ''}>${esc(c)}</option>`).join('')}${sel && S.categories.indexOf(sel) < 0 ? `<option selected>${esc(sel)}</option>` : ''}`;
     const m = modal({
       title: edit ? `แก้ไขรายจ่าย ${esc(r.receipt_no)}` : `${ic('ex').replace('<svg', '<svg style="width:22px;vertical-align:-5px;color:var(--pink-d)"')} บันทึกรายจ่าย`, size: 'lg', dismissable: false,
-      body: `<div class="grid2">
-          <div class="field"><label>วันที่จ่าย</label><input type="date" class="input" id="xDate" value="${esc(r.date)}"></div>
-          <div class="field"><label>จำนวนเงิน (บาท)</label><input type="number" step="0.01" min="0" inputmode="decimal" class="input" id="xAmt" value="${esc(r.amount)}" placeholder="0.00"></div></div>
-        <div class="field"><label>รายการ</label><input class="input" id="xItem" value="${esc(r.item)}" placeholder="เช่น ค่าอาหารกลางวัน 120 ชุด"></div>
-        <div class="grid2">
-          <div class="field"><label>ผู้รับเงิน / ร้านค้า</label><input class="input" id="xPayee" value="${esc(r.payee)}"></div>
-          <div class="field"><label>หมวดหมู่</label><select class="input" id="xCat"><option value="">— เลือกหมวดหมู่ —</option>${S.categories.map((c) => `<option ${c === r.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}${r.category && S.categories.indexOf(r.category) < 0 ? `<option selected>${esc(r.category)}</option>` : ''}</select>
-            ${!S.categories.length ? '<span class="hint">ยังไม่มีหมวดหมู่ แอดมินเพิ่มได้ที่เมนู "หมวดหมู่รายจ่าย"</span>' : ''}</div></div>
-        <div class="field"><label>หมายเหตุ</label><input class="input" id="xNote" value="${esc(r.note)}"></div>
-        ${edit ? '<div class="small">จัดการรูปแนบ (เพิ่ม/เปลี่ยน/ลบ) ได้ที่หน้าใบเสร็จ</div>' : `<div class="field"><label>รูปใบเสร็จ / หลักฐานการจ่าย (แนบได้หลายรูป)</label>
-          <label class="dropzone">${ic('upload')}<div>แตะเพื่อเลือกรูป หรือถ่ายรูป</div><input type="file" accept="image/*" multiple id="xFiles"></label><div class="thumbs" id="xThumbs"></div></div>`}`,
+      body: `<div class="grid3"><div class="field"><label>วันที่ตามบิล</label><input type="date" class="input" id="xDate" value="${esc(r.date)}"></div></div>
+        <div class="small" style="margin:-6px 0 8px">ใส่ทุกรายการในบิลจากร้านค้าให้ครบ · กด <b>Enter</b> ที่ช่องจำนวนเงินเพื่อเพิ่มบรรทัดถัดไป · กด Enter ที่ช่องรายการที่ว่างเพื่อไปช่องหมายเหตุ</div>
+        <div class="table-wrap"><table class="tbl responsive entry-table line-table"><thead><tr><th>#</th><th style="min-width:220px">รายการ</th><th style="min-width:160px">หมวดหมู่</th><th style="min-width:120px">จำนวนเงิน</th><th></th></tr></thead><tbody id="xLines"></tbody></table></div>
+        <button class="btn soft sm" id="xAddLine" style="margin-top:8px">${ic('plus')} เพิ่มรายการ</button>
+        <div class="exp-total"><span>รวมทั้งบิล <span id="xCount">0</span> รายการ</span><b><span id="xSum">0.00</span> บาท</b></div>
+        ${!S.categories.length ? '<p class="small" style="margin-top:-8px">ยังไม่มีหมวดหมู่ แอดมินเพิ่มได้ที่เมนู "หมวดหมู่รายจ่าย"</p>' : ''}
+        <div class="field"><label>หมายเหตุ</label><input class="input" id="xNote" value="${esc(r.note || '')}" placeholder="เช่น ใช้ในกิจกรรมวันที่ 1"></div>
+        ${edit ? '<p class="small">จัดการรูปบิล (เพิ่ม/เปลี่ยน/ลบ) ได้ที่หน้าใบเสร็จ</p>' : `<div class="field"><label>แนบรูปบิล / หลักฐานการจ่าย (ได้หลายรูป)</label><div id="xPhotos">${photoButtonsHTML('')}</div><div class="thumbs" id="xThumbs"></div></div>`}
+        <div class="field"><label>ผู้รับเงิน / ร้านค้า</label><input class="input" id="xPayee" value="${esc(r.payee || '')}" placeholder="เช่น ร้านป้าแดง"></div>`,
       footer: `<button class="btn ghost" data-c>ยกเลิก</button><button class="btn pink" data-s>${ic('check')} ${edit ? 'บันทึกการแก้ไข' : 'บันทึกและออกใบเสร็จ'}</button>`,
     });
-    const drawThumbs = () => {
-      const t = $('#xThumbs', m.el); if (!t) return;
-      t.innerHTML = thumbsHTML(images);
-      $$('[data-rm]', t).forEach((b) => (b.onclick = () => { images.splice(+b.dataset.rm, 1); drawThumbs(); }));
+    const tb = $('#xLines', m.el), note = $('#xNote', m.el), payee = $('#xPayee', m.el), saveBtn = $('[data-s]', m.el);
+    const update = () => {
+      const valid = lines.filter((l) => l.item && Number(l.amount) > 0);
+      $('#xCount', m.el).textContent = valid.length;
+      $('#xSum', m.el).textContent = money(sum(lines));
+      $$('tr', tb).forEach((tr, i) => ($('.rowno', tr).textContent = i + 1));
     };
-    if (!edit) $('#xFiles', m.el).onchange = async (e) => {
-      try { images.push(...(await filesToDataUrls(e.target.files))); drawThumbs(); } catch (err) { toast(err.message, 'err'); }
-      e.target.value = '';
+    const addLine = (l) => {
+      l = l || { item: '', category: '', amount: '' };
+      l.key = ++seq;
+      lines.push(l);
+      const tr = document.createElement('tr');
+      tr.dataset.key = l.key;
+      tr.innerHTML = `<td class="rowno" data-label="#"></td>
+        <td data-label="รายการ"><input class="input sm" data-f="item" value="${esc(l.item)}" placeholder="เช่น ข้าวกล่อง 40 กล่อง"></td>
+        <td data-label="หมวดหมู่"><select class="input sm" data-f="cat">${catOpts(l.category)}</select></td>
+        <td data-label="จำนวนเงิน"><input class="input sm" data-f="amt" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(l.amount)}" placeholder="0.00"></td>
+        <td data-label=""><button class="btn icon sm danger-soft" data-del title="ลบรายการ">${ic('trash')}</button></td>`;
+      tb.appendChild(tr);
+      const item = $('[data-f=item]', tr), cat = $('[data-f=cat]', tr), amt = $('[data-f=amt]', tr);
+      item.oninput = () => (l.item = item.value);
+      cat.onchange = () => { l.category = cat.value; amt.focus(); };
+      amt.oninput = () => { l.amount = amt.value; update(); };
+      item.setAttribute('enterkeyhint', 'next');
+      item.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.isComposing) return;
+        e.preventDefault();
+        // บรรทัดสุดท้ายว่าง → จบรายการ ไปหมายเหตุ
+        if (!item.value.trim() && lines.indexOf(l) === lines.length - 1 && lines.length > 1) { removeLine(l, tr); note.focus(); return; }
+        cat.focus();
+      });
+      enterTo(cat, amt);
+      enterTo(amt, () => {
+        const i = lines.indexOf(l);
+        if (i < lines.length - 1) return $('[data-f=item]', $(`tr[data-key="${lines[i + 1].key}"]`, tb));
+        return $('[data-f=item]', addLine());
+      });
+      $('[data-del]', tr).onclick = () => { removeLine(l, tr); if (!lines.length) addLine(); };
+      update();
+      return tr;
     };
-    $('[data-c]', m.el).onclick = m.close;
-    $('[data-s]', m.el).onclick = (e) => quiet(busy(e.currentTarget, async () => {
-      const d = { date: $('#xDate', m.el).value || todayISO(), amount: Number($('#xAmt', m.el).value), item: $('#xItem', m.el).value.trim(), payee: $('#xPayee', m.el).value.trim(), category: $('#xCat', m.el).value, note: $('#xNote', m.el).value.trim() };
-      if (!d.item) throw new Error('กรุณากรอกรายการ');
-      if (!(d.amount > 0)) throw new Error('จำนวนเงินต้องมากกว่า 0');
+    const removeLine = (l, tr) => { lines.splice(lines.indexOf(l), 1); tr.remove(); update(); };
+    const start = lines.splice(0);
+    (start.length ? start : [null]).forEach((l) => addLine(l));
+    setTimeout(() => $('[data-f=item]', tb).focus(), 80);
+    $('#xAddLine', m.el).onclick = () => $('[data-f=item]', addLine()).focus();
+
+    if (!edit) {
+      const drawThumbs = () => {
+        const t = $('#xThumbs', m.el);
+        t.innerHTML = thumbsHTML(images);
+        $$('[data-rm]', t).forEach((b) => (b.onclick = () => { images.splice(+b.dataset.rm, 1); drawThumbs(); }));
+      };
+      const camBtn = bindPhotoButtons($('#xPhotos', m.el), async (files) => { images.push(...(await filesToDataUrls(files))); drawThumbs(); payee.focus(); }, () => payee.focus());
+      enterTo(note, camBtn);
+    } else enterTo(note, payee);
+    enterTo(payee, saveBtn);
+
+    const close = async () => {
+      if (!edit && (lines.some((l) => l.item || l.amount) || images.length) && !(await confirmBox({ title: 'ปิดหน้าบันทึก', html: '<p>ข้อมูลที่ยังไม่บันทึกจะหายไป ต้องการปิดหรือไม่?</p>', ok: 'ปิด', tone: 'pink' }))) return;
+      m.close();
+    };
+    $('[data-c]', m.el).onclick = close;
+    $('[data-x]', m.el).onclick = close;
+    saveBtn.onclick = (e) => quiet(busy(e.currentTarget, async () => {
+      const items = lines.filter((l) => String(l.item).trim() || Number(l.amount)).map((l) => ({ item: String(l.item).trim(), category: l.category || '', amount: Number(l.amount) }));
+      if (!items.length) throw new Error('กรุณากรอกรายการอย่างน้อย 1 รายการ');
+      const bi = items.findIndex((l) => !l.item || !(l.amount > 0));
+      if (bi >= 0) throw new Error(`รายการที่ ${bi + 1}: ${!items[bi].item ? 'กรุณากรอกชื่อรายการ' : 'จำนวนเงินต้องมากกว่า 0'}`);
+      const d = { date: $('#xDate', m.el).value || todayISO(), items, note: note.value.trim(), payee: payee.value.trim() };
       if (edit) {
         await api('updateExpense', Object.assign(d, { receipt_no: r.receipt_no }));
         toast('แก้ไขเรียบร้อย', 'ok'); m.close(); invalidate(); route();
@@ -1152,9 +1308,9 @@
             ${r.updated_at ? `<p class="small">แก้ไขล่าสุด ${esc(r.updated_at)}</p>` : ''}
           </div>
           <div class="card" style="box-shadow:none">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
-              <h3 style="margin:0">${ic('image').replace('<svg', '<svg style="width:18px;vertical-align:-3px"')} รูปหลักฐาน (${r.images.length})</h3>
-              ${staff ? `<label class="btn sm soft att-btn">${ic('plus')} เพิ่มรูป<input type="file" accept="image/*" multiple id="addImg"></label>` : ''}
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+              <h3 style="margin:0;white-space:nowrap">${ic('image').replace('<svg', '<svg style="width:18px;vertical-align:-3px"')} รูปหลักฐาน (${r.images.length})</h3>
+              ${staff ? `<div id="addImgBtns">${photoButtonsHTML()}</div>` : ''}
             </div>
             ${r.images.length ? `<div class="gallery">${r.images.map((im) => `<div class="gi"><a href="${esc(im.url)}" target="_blank" rel="noopener"><img src="${esc(im.thumb)}" alt="${esc(im.name)}" loading="lazy" referrerpolicy="no-referrer"></a>
               <div class="cap"><span title="${esc(im.name)}">${esc(im.name)}</span>${staff ? `<div class="btns"><label class="att-btn" style="position:relative"><button type="button" title="เปลี่ยนรูป">${ic('swap').replace('<svg', '<svg style="width:12px;height:12px"')}</button><input type="file" accept="image/*" data-rep="${esc(im.id)}" style="position:absolute;inset:0;opacity:0"></label><button type="button" class="del" data-delimg="${esc(im.id)}" title="ลบรูป">${ic('trash').replace('<svg', '<svg style="width:12px;height:12px"')}</button></div>` : ''}</div></div>`).join('')}</div>`
@@ -1171,9 +1327,8 @@
       $('[data-a=share]', m.el).onclick = (e) => quiet(busy(e.currentTarget, () => exportReceipts([{ type, r }], fname, 'share')));
       if (!staff) return;
       const refreshImgs = (imgs) => { r.images = imgs; r.image_count = imgs.length; invalidate(); draw(); };
-      const add = $('#addImg', m.el);
-      if (add) add.onchange = async (e) => {
-        const files = e.target.files; if (!files.length) return;
+      const addBox = $('#addImgBtns', m.el);
+      if (addBox) bindPhotoButtons(addBox, async (files) => {
         const pg = progressModal(`กำลังอัปโหลด ${files.length} รูป`);
         try {
           pg.set(0, 1, 'กำลังย่อขนาดรูป...');
@@ -1184,7 +1339,7 @@
           refreshImgs(res); toast('เพิ่มรูปแล้ว', 'ok');
         } catch (err) { toast(err.message, 'err'); }
         finally { pg.close(); }
-      };
+      });
       $$('[data-rep]', m.el).forEach((inp) => (inp.onchange = async (e) => {
         const f = e.target.files[0]; if (!f) return;
         const pg = progressModal('กำลังเปลี่ยนรูป');
@@ -1277,7 +1432,7 @@
           <p class="small" id="bInfoIn"></p>
           <div style="display:flex;flex-wrap:wrap;gap:8px"><button class="btn sm" data-b="in-print">${ic('print')} พิมพ์</button><button class="btn sm sky" data-b="in-download">${ic('download')} PDF</button><button class="btn sm mint" data-b="in-share">${ic('share')} แชร์</button></div></div>
         <div class="card"><h3>${ic('ex').replace('<svg', '<svg style="width:18px;vertical-align:-3px;color:var(--pink-d)"')} ใบสำคัญจ่ายทั้งหมด</h3>
-          <div class="grid2"><div class="field"><label>หมวดหมู่</label><select class="input" id="bCat"><option value="">ทุกหมวดหมู่</option>${[...new Set(ae.map((r) => r.category).filter(Boolean))].map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
+          <div class="grid2"><div class="field"><label>หมวดหมู่</label><select class="input" id="bCat"><option value="">ทุกหมวดหมู่</option>${[...new Set(ae.flatMap((r) => expLines(r).map((l) => l.category)).filter(Boolean))].map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
             <div class="field"><label>เดือน</label><select class="input" id="bMonEx"><option value="">ทุกเดือน</option>${TH_M.map((x, i) => `<option value="${i + 1}">${x}</option>`).join('')}</select></div></div>
           <p class="small" id="bInfoEx"></p>
           <div style="display:flex;flex-wrap:wrap;gap:8px"><button class="btn sm" data-b="ex-print">${ic('print')} พิมพ์</button><button class="btn sm sky" data-b="ex-download">${ic('download')} PDF</button><button class="btn sm mint" data-b="ex-share">${ic('share')} แชร์</button></div></div>
@@ -1286,7 +1441,7 @@
 
     const month = (r) => Number(String(r.date).slice(5, 7));
     const selIn = () => ai.filter((r) => (!$('#bCls').value || classOf(r) === $('#bCls').value) && (!$('#bMonIn').value || month(r) === +$('#bMonIn').value));
-    const selEx = () => ae.filter((r) => (!$('#bCat').value || r.category === $('#bCat').value) && (!$('#bMonEx').value || month(r) === +$('#bMonEx').value));
+    const selEx = () => ae.filter((r) => (!$('#bCat').value || expLines(r).some((l) => l.category === $('#bCat').value)) && (!$('#bMonEx').value || month(r) === +$('#bMonEx').value));
     const info = () => {
       const a = selIn(), b = selEx();
       $('#bInfoIn').textContent = `${a.length} ใบ รวม ${money(sum(a))} บาท`;
@@ -1332,7 +1487,7 @@
     const makeXls = async () => {
       const X = await lib('xlsx');
       const wb = X.utils.book_new();
-      const rowsIn = inc.slice().reverse().map((r) => ({ 'เลขที่': r.receipt_no, 'วันที่': thDate(r.date), 'รหัสนักเรียน': r.student_id, 'ชื่อนักเรียน': r.student_name, 'ชั้น': r.grade, 'ห้อง': r.room, 'ผู้ปกครอง': r.parent_name, 'รายการ': r.item, 'จำนวนเงิน': Number(r.amount), 'วิธีชำระ': r.method, 'หมายเหตุ': r.note, 'จำนวนรูป': r.image_count, 'ลิงก์รูป': r.folder_url, 'ผู้บันทึก': r.recorded_by, 'สถานะ': active(r) ? 'ปกติ' : 'ยกเลิก' }));
+      const rowsIn = inc.slice().reverse().map((r) => ({ 'เลขที่': r.receipt_no, 'วันที่': thDate(r.date), 'รหัสนักเรียน': r.student_id, 'ชื่อนักเรียน': r.student_name, 'ชั้น': r.grade, 'ห้อง': r.room, 'ผู้ปกครอง': r.parent_name, 'รายการ': r.item, 'จำนวนเงิน': Number(r.amount), [METHOD_LABEL]: r.method, 'หมายเหตุ': r.note, 'จำนวนรูป': r.image_count, 'ลิงก์รูป': r.folder_url, 'ผู้บันทึก': r.recorded_by, 'สถานะ': active(r) ? 'ปกติ' : 'ยกเลิก' }));
       const rowsEx = exp.slice().reverse().map((r) => ({ 'เลขที่': r.receipt_no, 'วันที่': thDate(r.date), 'รายการ': r.item, 'ผู้รับเงิน': r.payee, 'หมวดหมู่': r.category, 'จำนวนเงิน': Number(r.amount), 'หมายเหตุ': r.note, 'จำนวนรูป': r.image_count, 'ลิงก์รูป': r.folder_url, 'ผู้บันทึก': r.recorded_by, 'สถานะ': active(r) ? 'ปกติ' : 'ยกเลิก' }));
       let run = B.opening;
       const rowsSum = [{ 'เดือน': `ยอดยกมาจากปี ${S.year - 1}`, 'รายรับ': '', 'รายจ่าย': '', 'คงเหลือสะสม': B.opening }];
@@ -1342,6 +1497,12 @@
       X.utils.book_append_sheet(wb, X.utils.json_to_sheet(rowsSum), 'สรุป');
       X.utils.book_append_sheet(wb, X.utils.json_to_sheet(rowsIn.length ? rowsIn : [{ 'เลขที่': '' }]), 'รายรับ');
       X.utils.book_append_sheet(wb, X.utils.json_to_sheet(rowsEx.length ? rowsEx : [{ 'เลขที่': '' }]), 'รายจ่าย');
+      const rowsLines = [];
+      exp.slice().reverse().forEach((r) => expLines(r).forEach((l, i) => rowsLines.push({ 'เลขที่': r.receipt_no, 'วันที่': thDate(r.date), 'ลำดับ': i + 1, 'รายการ': l.item, 'หมวดหมู่': l.category, 'จำนวนเงิน': Number(l.amount), 'ผู้รับเงิน': r.payee, 'สถานะ': active(r) ? 'ปกติ' : 'ยกเลิก' })));
+      X.utils.book_append_sheet(wb, X.utils.json_to_sheet(rowsLines.length ? rowsLines : [{ 'เลขที่': '' }]), 'รายจ่ายแยกรายการ');
+      const catSum = {};
+      ae.forEach((r) => expLines(r).forEach((l) => { const c = l.category || 'ไม่ระบุหมวดหมู่'; catSum[c] = (catSum[c] || 0) + Number(l.amount); }));
+      X.utils.book_append_sheet(wb, X.utils.json_to_sheet(Object.keys(catSum).length ? Object.entries(catSum).map(([c, v]) => ({ 'หมวดหมู่': c, 'จำนวนเงิน': Math.round(v * 100) / 100 })) : [{ 'หมวดหมู่': '' }]), 'สรุปตามหมวดหมู่');
       const out = X.write(wb, { bookType: 'xlsx', type: 'array' });
       return new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     };
@@ -1361,7 +1522,7 @@
     const list = exp.slice().reverse();
     if (!list.length) return emptyHTML('ไม่มีรายจ่าย');
     return `<div class="table-wrap"><table class="${screen ? 'tbl responsive' : ''}"><thead><tr><th>ที่</th><th>เลขที่</th><th>วันที่</th><th>รายการ</th><th>ผู้รับเงิน</th><th>หมวดหมู่</th><th class="num">จำนวนเงิน</th></tr></thead><tbody>
-      ${list.map((r, i) => `<tr class="${active(r) ? '' : 'cancelled'}"><td data-label="ที่">${i + 1}</td><td data-label="เลขที่">${esc(r.receipt_no)}</td><td data-label="วันที่">${thDate(r.date, true)}</td><td data-label="รายการ">${esc(r.item)}${active(r) ? '' : ' (ยกเลิก)'}</td><td data-label="ผู้รับเงิน">${esc(r.payee)}</td><td data-label="หมวดหมู่">${esc(r.category)}</td><td data-label="จำนวนเงิน" class="num">${money(r.amount)}</td></tr>`).join('')}
+      ${list.map((r, i) => `<tr class="${active(r) ? '' : 'cancelled'}"><td data-label="ที่">${i + 1}</td><td data-label="เลขที่">${esc(r.receipt_no)}</td><td data-label="วันที่">${thDate(r.date, true)}</td><td data-label="รายการ" style="text-align:left">${expLines(r).length > 1 ? expLines(r).map((l) => `${esc(l.item)} (${money(l.amount)})`).join('<br>') : esc(r.item)}${active(r) ? '' : ' (ยกเลิก)'}</td><td data-label="ผู้รับเงิน">${esc(r.payee)}</td><td data-label="หมวดหมู่">${esc(r.category)}</td><td data-label="จำนวนเงิน" class="num">${money(r.amount)}</td></tr>`).join('')}
       </tbody><tfoot><tr><td colspan="6" data-label="รวมรายจ่าย" style="text-align:right">รวมรายจ่าย (ไม่นับยกเลิก)</td><td class="num" data-label="ยอดรวม">${money(sum(list.filter(active)))}</td></tr></tfoot></table></div>`;
   }
   function reportMonthly(ai, ae, screen, opening = 0) {
