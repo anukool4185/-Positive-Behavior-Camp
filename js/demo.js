@@ -1,14 +1,15 @@
 /* โหมดทดลอง: จำลองการทำงานของ Apps Script ในเบราว์เซอร์ (ข้อมูลเก็บใน localStorage ของเครื่องนี้) */
 (function () {
-  const KEY = 'ca_demo_db_v1';
+  const KEY = 'ca_demo_db_v2';
   const IMG = {}; // รูปเก็บในหน่วยความจำเท่านั้น
   const pad = (n, l) => String(n).padStart(l, '0');
   const now = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1, 2)}-${pad(d.getDate(), 2)} ${pad(d.getHours(), 2)}:${pad(d.getMinutes(), 2)}:${pad(d.getSeconds(), 2)}`; };
   const today = () => now().slice(0, 10);
   const normPhone = (p) => { let s = String(p || '').replace(/\D/g, ''); if (s.length === 9 && s[0] !== '0') s = '0' + s; return s; };
   const ids = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
-  const name = (s) => (s.first_name + ' ' + s.last_name).trim();
-  const pub = (s) => ({ student_id: s.student_id, name: name(s), grade: s.grade, room: s.room });
+  const name = (s) => ((s.prefix || '') + s.first_name + ' ' + s.last_name).trim();
+  const pub = (s) => ({ student_id: s.student_id, name: name(s), prefix: s.prefix || '', first_name: s.first_name, last_name: s.last_name, grade: s.grade, room: s.room });
+  const px = (p) => String(p || '').replace(/\s+/g, '');
   const yearOf = (no) => { const m = String(no).match(/^[A-Z]+-(\d{4})-/); return m ? +m[1] : 0; };
   const be = (d) => +String(d || today()).slice(0, 4) + 543;
   const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -26,7 +27,7 @@
       ['10008', 'พิมพ์ชนก', 'วงศ์ใหญ่', 'ม.3', '2', '', 'viewer'],
       ['10009', 'อนุชา', 'พรหมมา', 'ม.3', '2', '', 'viewer'],
       ['10010', 'ศิริพร', 'จันทร์เพ็ญ', 'ม.4', '1', '', 'viewer'],
-    ].map((r) => ({ student_id: r[0], first_name: r[1], last_name: r[2], grade: r[3], room: r[4], phone: r[5], role: r[6], phone_set_at: '', updated_at: '' }));
+    ].map((r, i) => ({ student_id: r[0], prefix: [0, 2, 4, 6, 8].includes(i) ? 'ด.ช.' : 'ด.ญ.', first_name: r[1], last_name: r[2], grade: r[3], room: r[4], phone: r[5], role: r[6], phone_set_at: '', updated_at: '' }));
     const inc = [
       ['10002', 'นางสมใจ รักเรียน', 500, `${y}-${pad(Math.max(1, new Date().getMonth()), 2)}-05`],
       ['10004', 'นายประยุทธ แสงทอง', 500, `${y}-${pad(Math.max(1, new Date().getMonth()), 2)}-06`],
@@ -159,7 +160,7 @@
     saveStudent: (d) => {
       const orig = d.original_id || d.student_id; const ex = findSt(orig);
       if (orig !== d.student_id && findSt(d.student_id)) err('รหัสนักเรียนนี้มีอยู่แล้ว');
-      const v = { student_id: d.student_id, first_name: d.first_name, last_name: d.last_name, grade: d.grade, room: d.room };
+      const v = { student_id: d.student_id, prefix: px(d.prefix), first_name: d.first_name, last_name: d.last_name, grade: d.grade, room: d.room };
       if (ex) { Object.assign(ex, v); if (d.phone) ex.phone = normPhone(d.phone); return clone(ex); }
       const o = Object.assign(v, { phone: normPhone(d.phone), role: 'viewer', phone_set_at: '', updated_at: now() }); db.students.push(o); return clone(o);
     },
@@ -169,8 +170,8 @@
       (d.rows || []).forEach((r) => {
         const id = String(r.student_id || '').trim(); if (!id) { skipped++; return; }
         const ex = findSt(id);
-        if (ex) { if (d.mode === 'skip') { skipped++; return; } ['first_name', 'last_name', 'grade', 'room'].forEach((k) => r[k] && (ex[k] = r[k])); if (r.phone) ex.phone = normPhone(r.phone); updated++; }
-        else { db.students.push({ student_id: id, first_name: r.first_name || '', last_name: r.last_name || '', grade: r.grade || '', room: r.room || '', phone: normPhone(r.phone), role: 'viewer', phone_set_at: '', updated_at: now() }); added++; }
+        if (ex) { if (d.mode === 'skip') { skipped++; return; } ['prefix', 'first_name', 'last_name', 'grade', 'room'].forEach((k) => r[k] && (ex[k] = k === 'prefix' ? px(r[k]) : r[k])); if (r.phone) ex.phone = normPhone(r.phone); updated++; }
+        else { db.students.push({ student_id: id, prefix: px(r.prefix), first_name: r.first_name || '', last_name: r.last_name || '', grade: r.grade || '', room: r.room || '', phone: normPhone(r.phone), role: 'viewer', phone_set_at: '', updated_at: now() }); added++; }
       });
       return { added, updated, skipped, total: db.students.length };
     },
