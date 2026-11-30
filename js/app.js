@@ -136,6 +136,7 @@
     ban: '<circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/>',
     undo: '<path d="M3 7v6h6"/><path d="M3 13a9 9 0 1 0 3-7.7L3 7"/>',
     swap: '<path d="M17 3l4 4-4 4M3 7h18M7 21l-4-4 4-4M21 17H3"/>',
+    pen: '<path d="M3 21c3-1 5-3 7-6l8-8a2.1 2.1 0 0 0-3-3l-8 8c-3 2-5 4-6 7z"/><path d="M14 6l3 3"/><path d="M15 21h6"/>',
     camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
     phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/>',
   };
@@ -313,6 +314,183 @@
     return Promise.all(imgs.map((i) => (i.complete ? 1 : new Promise((r) => { i.onload = i.onerror = r; }))));
   }
 
+  // ================= ลายเซ็น: เขียนบนจอ / ถ่ายรูป / เลือกไฟล์ → ตัดขอบเหลือแต่ลายเซ็น =================
+  const SIG_MAX_W = 700, SIG_MAX_H = 260;
+  function fitCanvas(src, maxW = SIG_MAX_W, maxH = SIG_MAX_H) {
+    const k = Math.min(1, maxW / src.width, maxH / src.height);
+    if (k >= 1) return src;
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(src.width * k)); c.height = Math.max(1, Math.round(src.height * k));
+    c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    return c;
+  }
+  /** ตัดขอบโปร่งใสออกจากภาพที่วาด */
+  function trimDrawn(canvas) {
+    const w = canvas.width, h = canvas.height, d = canvas.getContext('2d').getImageData(0, 0, w, h).data;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 10) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    if (x1 < 0) return null;
+    const pad = Math.round(Math.max(w, h) * 0.01) + 4;
+    x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(w - 1, x1 + pad); y1 = Math.min(h - 1, y1 + pad);
+    const c = document.createElement('canvas');
+    c.width = x1 - x0 + 1; c.height = y1 - y0 + 1;
+    c.getContext('2d').drawImage(canvas, x0, y0, c.width, c.height, 0, 0, c.width, c.height);
+    return fitCanvas(c).toDataURL('image/png');
+  }
+  function loadImageFile(file) {
+    return new Promise((res, rej) => {
+      const url = URL.createObjectURL(file), img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); res(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('อ่านไฟล์รูปไม่ได้')); };
+      img.src = url;
+    });
+  }
+  /**
+   * แยกลายเซ็นออกจากรูปถ่าย/ไฟล์: หาเส้นหมึกที่เข้มกว่าพื้นรอบข้าง (ทนแสงไม่สม่ำเสมอ)
+   * → รวมกลุ่มเส้นที่อยู่ใกล้กันรอบเส้นที่ใหญ่ที่สุด → ตัดกรอบพอดี → พื้นหลังโปร่งใส
+   * strength 0.5–2: มาก = เก็บเส้นจางได้มากขึ้น
+   */
+  function extractSignature(img, strength = 1) {
+    const k = Math.min(1, 1400 / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * k)), h = Math.max(1, Math.round(img.naturalHeight * k));
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+    const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, w, h); cx.drawImage(img, 0, 0, w, h);
+    const px = cx.getImageData(0, 0, w, h).data;
+    const N = w * h, lum = new Float32Array(N);
+    for (let i = 0; i < N; i++) lum[i] = 0.299 * px[i * 4] + 0.587 * px[i * 4 + 1] + 0.114 * px[i * 4 + 2];
+    // ค่าเฉลี่ยความสว่างรอบจุด (integral image)
+    const W1 = w + 1, I = new Float64Array(W1 * (h + 1));
+    for (let y = 0; y < h; y++) { let row = 0; for (let x = 0; x < w; x++) { row += lum[y * w + x]; I[(y + 1) * W1 + x + 1] = I[y * W1 + x + 1] + row; } }
+    const r = Math.max(10, Math.round(Math.min(w, h) / 18));
+    const mean = new Float32Array(N);
+    for (let y = 0; y < h; y++) {
+      const ya = Math.max(0, y - r), yb = Math.min(h, y + r + 1);
+      for (let x = 0; x < w; x++) {
+        const xa = Math.max(0, x - r), xb = Math.min(w, x + r + 1);
+        mean[y * w + x] = (I[yb * W1 + xb] - I[ya * W1 + xb] - I[yb * W1 + xa] + I[ya * W1 + xa]) / ((yb - ya) * (xb - xa));
+      }
+    }
+    const C = 18 / strength;
+    const mask = new Uint8Array(N);
+    const mx = Math.round(w * 0.015), my = Math.round(h * 0.015); // ตัดขอบรูปที่มักมีเงา
+    for (let y = my; y < h - my; y++) for (let x = mx; x < w - mx; x++) { const i = y * w + x; if (lum[i] < mean[i] - C && lum[i] < 215) mask[i] = 1; }
+    // หากลุ่มเส้น (connected components)
+    const lab = new Int32Array(N), stack = new Int32Array(N), comps = [];
+    for (let i = 0; i < N; i++) {
+      if (!mask[i] || lab[i]) continue;
+      const id = comps.length + 1; let sp = 0; stack[sp++] = i; lab[i] = id;
+      const c = { id, x0: w, y0: h, x1: 0, y1: 0, area: 0 };
+      while (sp) {
+        const p = stack[--sp], x = p % w, y = (p - x) / w;
+        c.area++; if (x < c.x0) c.x0 = x; if (x > c.x1) c.x1 = x; if (y < c.y0) c.y0 = y; if (y > c.y1) c.y1 = y;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const q = ny * w + nx; if (mask[q] && !lab[q]) { lab[q] = id; stack[sp++] = q; }
+        }
+      }
+      comps.push(c);
+    }
+    const minArea = Math.max(6, N * 0.00002);
+    const cand = comps.filter((c) => c.area >= minArea && (c.x1 - c.x0) < w * 0.92 && (c.y1 - c.y0) < h * 0.85).sort((a, b) => b.area - a.area);
+    if (!cand.length) return null;
+    const sel = Object.assign({}, cand[0]), used = new Set([cand[0].id]);
+    const gap = Math.max(14, Math.max(w, h) * 0.07);
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const c of cand) {
+        if (used.has(c.id)) continue;
+        const dx = Math.max(0, c.x0 - sel.x1, sel.x0 - c.x1), dy = Math.max(0, c.y0 - sel.y1, sel.y0 - c.y1);
+        if (dx <= gap && dy <= gap * 0.7) {
+          used.add(c.id); changed = true;
+          sel.x0 = Math.min(sel.x0, c.x0); sel.y0 = Math.min(sel.y0, c.y0); sel.x1 = Math.max(sel.x1, c.x1); sel.y1 = Math.max(sel.y1, c.y1);
+        }
+      }
+    }
+    const pad = 6;
+    const X0 = Math.max(0, sel.x0 - pad), Y0 = Math.max(0, sel.y0 - pad), X1 = Math.min(w - 1, sel.x1 + pad), Y1 = Math.min(h - 1, sel.y1 + pad);
+    const ow = X1 - X0 + 1, oh = Y1 - Y0 + 1;
+    const out = document.createElement('canvas'); out.width = ow; out.height = oh;
+    const ox = out.getContext('2d'), od = ox.createImageData(ow, oh);
+    for (let y = 0; y < oh; y++) for (let x = 0; x < ow; x++) {
+      const i = (y + Y0) * w + (x + X0), o = (y * ow + x) * 4;
+      const near = lab[i] && used.has(lab[i]);
+      const diff = mean[i] - lum[i];
+      let a = Math.max(0, Math.min(1, (diff - C * 0.4) / (C * 1.2)));
+      if (!near) a = a * 0.35 > 0.25 ? a * 0.35 : 0; // จุดเล็กๆ ที่ไม่ใช่ลายเซ็น → จางหาย
+      od.data[o] = 22; od.data[o + 1] = 28; od.data[o + 2] = 70; od.data[o + 3] = Math.round(a * 255);
+    }
+    ox.putImageData(od, 0, 0);
+    return fitCanvas(out).toDataURL('image/png');
+  }
+
+  /** หน้าต่างเซ็นชื่อ → คืนค่า data URL ของลายเซ็น (PNG พื้นโปร่งใส) หรือ null ถ้ายกเลิก */
+  function captureSignature(title = 'ลายเซ็น') {
+    return new Promise((resolve) => {
+      let result = null, done = false, img = null, strength = 1;
+      const m = modal({
+        title: `${ic('pen')} ${esc(title)}`, size: 'lg',
+        body: `<div class="tabs" style="max-width:460px"><button class="tab active" data-st="draw">${ic('pen')} เซ็นบนหน้าจอ</button><button class="tab" data-st="cam">${ic('camera')} ถ่ายรูป</button><button class="tab" data-st="file">${ic('image')} เลือกไฟล์</button></div>
+          <div id="sgDraw"><div class="sig-pad"><canvas id="sgCanvas"></canvas><div class="sig-guide">เซ็นชื่อในกรอบนี้</div></div>
+            <div style="display:flex;justify-content:space-between;margin-top:8px"><span class="small">ใช้นิ้ว ปากกา หรือเมาส์</span><button class="btn sm ghost" id="sgClear">${ic('trash')} ล้าง</button></div></div>
+          <div id="sgPhoto" style="display:none">
+            <p class="small" style="margin-top:0">ถ่ายรูปหรือเลือกรูปลายเซ็นบนกระดาษสีอ่อน ระบบจะตัดให้เหลือเฉพาะลายเซ็นและทำพื้นหลังโปร่งใส</p>
+            <input type="file" accept="image/*" capture="environment" id="sgCamF" hidden><input type="file" accept="image/*" id="sgFileF" hidden>
+            <div class="sig-preview" id="sgPrev"><span class="small">ยังไม่ได้เลือกรูป</span></div>
+            <div class="map-opts" id="sgAdj" style="display:none">ความเข้มของเส้น <input type="range" min="0.5" max="2" step="0.1" value="1" id="sgStr" style="width:160px"> <button class="btn sm ghost" id="sgRe">${ic('camera')} เลือกรูปใหม่</button></div>
+          </div>`,
+        footer: `<button class="btn ghost" data-c>ยกเลิก</button><button class="btn mint" data-ok>${ic('check')} ใช้ลายเซ็นนี้</button>`,
+        onClose: () => { if (!done) resolve(null); },
+      });
+      // --- วาด ---
+      const cv = $('#sgCanvas', m.el), pad = cv.parentElement;
+      const dpr = Math.min(3, window.devicePixelRatio || 1);
+      let ctx, drawing = false, last = null, inked = false;
+      const sizeCanvas = () => {
+        const rw = pad.clientWidth, rh = Math.max(180, Math.min(260, Math.round(rw * 0.42)));
+        cv.width = Math.round(rw * dpr); cv.height = Math.round(rh * dpr); cv.style.height = rh + 'px';
+        ctx = cv.getContext('2d'); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#161c46'; ctx.lineWidth = 2.6 * dpr;
+        inked = false; $('.sig-guide', pad).style.display = '';
+      };
+      requestAnimationFrame(sizeCanvas);
+      const pos = (e) => { const b = cv.getBoundingClientRect(); return { x: (e.clientX - b.left) * dpr, y: (e.clientY - b.top) * dpr }; };
+      cv.addEventListener('pointerdown', (e) => { e.preventDefault(); cv.setPointerCapture(e.pointerId); drawing = true; last = pos(e); ctx.beginPath(); ctx.arc(last.x, last.y, ctx.lineWidth / 2, 0, Math.PI * 2); ctx.fillStyle = '#161c46'; ctx.fill(); inked = true; $('.sig-guide', pad).style.display = 'none'; });
+      cv.addEventListener('pointermove', (e) => {
+        if (!drawing) return; e.preventDefault();
+        const p = pos(e), mid = { x: (last.x + p.x) / 2, y: (last.y + p.y) / 2 };
+        ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.quadraticCurveTo(last.x, last.y, mid.x, mid.y); ctx.lineTo(p.x, p.y); ctx.stroke(); last = p;
+      });
+      ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => cv.addEventListener(ev, () => (drawing = false)));
+      $('#sgClear', m.el).onclick = () => { ctx.clearRect(0, 0, cv.width, cv.height); inked = false; $('.sig-guide', pad).style.display = ''; };
+      // --- รูป ---
+      let mode = 'draw';
+      const showPreview = () => {
+        const prev = $('#sgPrev', m.el);
+        result = img ? extractSignature(img, strength) : null;
+        prev.innerHTML = result ? `<img src="${result}" alt="ลายเซ็น">` : '<span class="small" style="color:var(--pink-d)">หาลายเซ็นในรูปไม่พบ ลองถ่ายใหม่ให้เห็นลายเซ็นชัดๆ บนพื้นสีอ่อน หรือปรับความเข้ม</span>';
+        $('#sgAdj', m.el).style.display = img ? '' : 'none';
+      };
+      const pick = async (f) => { if (!f) return; try { img = await loadImageFile(f); showPreview(); } catch (e) { toast(e.message, 'err'); } };
+      $('#sgCamF', m.el).onchange = (e) => { pick(e.target.files[0]); e.target.value = ''; };
+      $('#sgFileF', m.el).onchange = (e) => { pick(e.target.files[0]); e.target.value = ''; };
+      $('#sgStr', m.el).oninput = (e) => { strength = +e.target.value; showPreview(); };
+      $('#sgRe', m.el).onclick = () => (mode === 'cam' ? $('#sgCamF', m.el) : $('#sgFileF', m.el)).click();
+      $$('[data-st]', m.el).forEach((t) => (t.onclick = () => {
+        mode = t.dataset.st;
+        $$('[data-st]', m.el).forEach((x) => x.classList.toggle('active', x === t));
+        $('#sgDraw', m.el).style.display = mode === 'draw' ? '' : 'none';
+        $('#sgPhoto', m.el).style.display = mode === 'draw' ? 'none' : '';
+        if (mode === 'draw') requestAnimationFrame(sizeCanvas);
+        else if (!img) (mode === 'cam' ? $('#sgCamF', m.el) : $('#sgFileF', m.el)).click();
+      }));
+      $('[data-c]', m.el).onclick = () => m.close();
+      $('[data-ok]', m.el).onclick = () => {
+        const out = mode === 'draw' ? (inked ? trimDrawn(cv) : null) : result;
+        if (!out) { toast(mode === 'draw' ? 'กรุณาเซ็นชื่อก่อน' : 'ยังไม่มีลายเซ็นจากรูป', 'err'); return; }
+        done = true; m.close(); resolve(out);
+      };
+    });
+  }
+
   // ================= Downloads / share / print =================
   function downloadBlob(blob, name) {
     const a = document.createElement('a');
@@ -357,11 +535,13 @@
          <div><span class="k">รหัสนักเรียน</span> ${esc(r.student_id)} &nbsp; <span class="k" style="min-width:0">ชั้น</span> ${esc(classOf(r) || '-')}</div>`
       : `<div><span class="k">จ่ายให้</span> <b>${esc(r.payee || '-')}</b></div>`;
     const lines = isIn ? [{ item: r.item, amount: r.amount }] : expLines(r);
+    const sg = r.sigs || {};
+    const sign = (img, name, label) => `<div class="r-sign"><div class="sig">${img ? `<img src="${img}" alt="">` : ''}</div><div class="line">( ${esc(name || '..............................')} )</div>${label}</div>`;
+    const time = r.time || String(r.created_at || '').slice(11, 16);
     const signs = isIn
-      ? `<div class="r-sign"><div class="line">( ${esc(r.parent_name || '..............................')} )</div>ผู้จ่ายเงิน</div>
-         <div class="r-sign"><div class="line">( ${esc(r.recorded_by || '..............................')} )</div>ผู้รับเงิน</div>`
-      : `<div class="r-sign"><div class="line">( ${esc(r.payee || '..............................')} )</div>ผู้รับเงิน</div>
-         <div class="r-sign"><div class="line">( ${esc(r.recorded_by || '..............................')} )</div>ผู้จ่ายเงิน</div>`;
+      ? sign(sg.student, r.student_name, 'ผู้จ่ายเงิน (นักเรียน)') + sign(sg.parent, r.parent_name, 'ผู้จ่ายเงิน (ผู้ปกครอง)') +
+        sign(sg.receiver, r.receiver_name || r.recorded_by, `ผู้รับเงิน${r.receiver_position ? `<br><span style="font-size:8pt">${esc(r.receiver_position)}</span>` : ''}`)
+      : sign('', r.payee, 'ผู้รับเงิน') + sign('', r.recorded_by, 'ผู้จ่ายเงิน');
     return `<div class="receipt${lines.length > 8 ? ' compact' : ''}">
       ${r.status === 'cancelled' ? '<div class="r-stamp">ยกเลิก</div>' : ''}
       <div class="r-head">
@@ -370,9 +550,9 @@
           <div class="r-title">${isIn ? 'ใบเสร็จรับเงิน' : 'ใบสำคัญจ่าย'}</div>
           <div class="r-org"><b>${esc(s.school_name || '')}</b><br>${esc(s.camp_name || '')}<br>${esc(s.group_name || '')}${s.address ? '<br>' + esc(s.address) : ''}</div>
         </div>
-        <div style="width:22mm;flex:none"></div>
+        <div class="qr">${qr ? `<img src="${qr}" alt="QR">สแกนดูหลักฐาน<br>รูปแนบ ${n} รูป` : ''}</div>
       </div>
-      <div class="r-meta"><div>เลขที่ <b class="no">${esc(r.receipt_no)}</b></div><div>วันที่ <b>${thDate(r.date)}</b></div></div>
+      <div class="r-meta"><div>เลขที่ <b class="no">${esc(r.receipt_no)}</b></div><div>วันที่ <b>${thDate(r.date)}</b>${isIn && time ? ` เวลา <b>${esc(time)} น.</b>` : ''}</div></div>
       <div class="r-box">${box}</div>
       <table>
         <thead><tr><th style="width:12mm">ลำดับ</th><th>รายการ</th>${isIn ? '' : '<th style="width:28mm">หมวดหมู่</th>'}<th class="r-num" style="width:30mm">จำนวนเงิน (บาท)</th></tr></thead>
@@ -381,11 +561,8 @@
       </table>
       <div class="r-words">( ${bahtText(r.amount)} )</div>
       <div class="r-note">${isIn ? `${METHOD_LABEL}: <b>${esc(r.method || '-')}</b>` : ''}${r.note ? `${isIn ? ' &nbsp;·&nbsp; ' : ''}หมายเหตุ: ${esc(r.note)}` : ''}</div>
-      <div class="r-foot">
-        <div class="r-qr">${qr ? `<img src="${qr}" alt="QR">สแกนดูหลักฐาน<br>รูปแนบ ${n} รูป` : '<div class="noimg">ไม่มีรูป</div>ไม่มีรูปแนบ'}</div>
-        <div class="r-signs">${signs}</div>
-      </div>
-      <div class="r-printed">ออกโดยระบบบัญชี${esc(s.camp_name || 'ค่าย')} · บันทึกเมื่อ ${esc(r.created_at || '')}</div>
+      <div class="r-foot"><div class="r-signs3">${signs}</div></div>
+      <div class="r-printed">ออกโดยระบบบัญชี${esc(s.camp_name || 'ค่าย')} · บันทึกโดย ${esc(r.recorded_by || '-')} เมื่อ ${esc(r.created_at || '')}</div>
     </div>`;
   }
 
@@ -437,8 +614,19 @@
     };
   }
 
+  /** ดึงลายเซ็นของใบเสร็จรายรับที่ยังไม่มี (ใช้ตอนพิมพ์/ทำ PDF หลายใบ) */
+  async function ensureSigs(items) {
+    const need = items.filter((x) => x.type === 'income' && !x.r.sigs);
+    if (!need.length || !isStaff()) return;
+    for (let i = 0; i < need.length; i += 40) {
+      const chunk = need.slice(i, i + 40);
+      const map = await api('receiptSigs', { nos: chunk.map((x) => x.r.receipt_no) });
+      chunk.forEach((x) => (x.r.sigs = map[x.r.receipt_no] || {}));
+    }
+  }
   async function exportReceipts(items, filename, mode) {
     if (!items.length) { toast('ไม่มีใบเสร็จ', 'err'); return; }
+    try { await ensureSigs(items); } catch (e) { toast('โหลดลายเซ็นไม่สำเร็จ: ' + e.message, 'err'); }
     if (mode === 'print') {
       await printHTML(items.map((x) => receiptHTML(x.type, x.r)).join(''), 'size: A5 portrait; margin: 0');
       return;
@@ -504,6 +692,8 @@
     S.settings = b.settings || S.settings;
     S.categories = b.categories || [];
     S.incomeCategories = b.incomeCategories || [];
+    S.receivers = b.receivers || [];
+    S.myReceiverId = b.myReceiverId || '';
     S.years = b.years && b.years.length ? b.years : [curBE()];
     if (S.years.indexOf(curBE()) < 0) S.years.unshift(curBE());
     if (!S.year) S.year = S.years[0];
@@ -634,7 +824,7 @@
   function navItems() {
     const u = S.user, items = [['dashboard', 'home', 'ภาพรวม'], ['income', 'in', 'รายรับ'], ['expense', 'ex', 'รายจ่าย']];
     if (u.type === 'student' || u.type === 'parent') items.push(['my', 'receipt', u.type === 'parent' ? 'ใบเสร็จบุตรหลาน' : 'ใบเสร็จของฉัน']);
-    if (isStaff()) items.push(['reports', 'report', 'รายงาน & ใบเสร็จ']);
+    if (isStaff()) items.push(['reports', 'report', 'รายงาน & ใบเสร็จ'], ['receivers', 'pen', 'ผู้รับเงิน & ลายเซ็น']);
     if (canManage()) items.push(isAdmin() ? 'ผู้ดูแลระบบ' : 'จัดการข้อมูล', ['students', 'users', 'ฐานข้อมูลนักเรียน'], ['parents', 'parent', 'ผู้ปกครอง']);
     if (isAdmin()) items.push(['assistants', 'key', 'ผู้ช่วยแอดมิน'], ['incomecats', 'tag', 'หมวดหมู่รายรับ'], ['categories', 'tag', 'หมวดหมู่รายจ่าย'], ['settings', 'settings', 'ตั้งค่าระบบ']);
     return items;
@@ -926,6 +1116,16 @@
     return cam;
   }
 
+  /** ตัวเลือกผู้รับเงิน */
+  function defaultReceiverId() {
+    const last = LS.get('ca_last_receiver');
+    if (last && S.receivers.some((r) => r.receiver_id === last)) return last;
+    return S.myReceiverId || (S.receivers[0] && S.receivers[0].receiver_id) || '';
+  }
+  function receiverSelect(attrs, value) {
+    return `<select class="input" ${attrs}><option value="">— ไม่ระบุ (ใช้ชื่อผู้บันทึก) —</option>${S.receivers.map((r) => `<option value="${esc(r.receiver_id)}" ${r.receiver_id === value ? 'selected' : ''}>${esc(r.name)}${r.position ? ' · ' + esc(r.position) : ''}${r.has_sig ? ' ✍' : ''}</option>`).join('')}</select>`;
+  }
+
   /** ช่อง "รายการ" ของรายรับ: เลือกจากหมวดหมู่รายรับที่แอดมินตั้งไว้ (ถ้ายังไม่มีหมวดหมู่ = พิมพ์เอง) */
   const DEFAULT_INCOME_ITEM = 'ค่าเข้าร่วมกิจกรรมค่ายปรับพฤติกรรม';
   const defaultIncomeItem = () => (S.incomeCategories && S.incomeCategories[0]) || DEFAULT_INCOME_ITEM;
@@ -935,6 +1135,60 @@
     const opts = cats.slice();
     if (value && opts.indexOf(value) < 0) opts.unshift(value);
     return `<select class="input ${cls}" ${attrs}>${opts.map((c) => `<option ${c === value ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
+  }
+
+  /**
+   * ขั้นตอนลายเซ็นตอนกดบันทึกรายรับ: ครึ่งซ้ายนักเรียน ครึ่งขวาผู้ปกครอง
+   * มีลายเซ็นเดิม → แสดงไว้ · เปลี่ยนได้ · ยกเลิกการเปลี่ยนกลับไปใช้อันเดิมได้
+   * คืนค่า { result: 'saved' | 'all' | 'cancel', res }
+   */
+  function signatureStep(row, idx, total, save) {
+    return new Promise((resolve) => {
+      let done = false;
+      const st = { student: { orig: '', neu: '' }, parent: { orig: '', neu: '' } };
+      const m = modal({
+        title: `${ic('pen')} ลายเซ็นผู้จ่ายเงิน ${total > 1 ? `(${idx + 1}/${total})` : ''}`, size: 'lg', dismissable: false,
+        body: `<div class="small" style="margin-bottom:10px"><b style="color:var(--text)">${esc(row.student.name)}</b> (${esc(row.student.student_id)}) · ${esc(row.item)} · <b class="amt-in">${money(row.amount)}</b> บาท</div>
+          <div class="sig-halves" id="sgH">${loadingCard()}</div>
+          <p class="small" style="margin-bottom:0">เปลี่ยนลายเซ็นแล้ว ใบเสร็จเก่ายังใช้ลายเซ็นเดิม ส่วนลายเซ็นใหม่จะใช้กับใบต่อไป</p>`,
+        footer: `<button class="btn ghost" data-stop>หยุด</button>${total - idx > 1 ? `<button class="btn soft" data-all title="ใบที่เหลือใช้ลายเซ็นเดิมของแต่ละคน">บันทึกที่เหลือทั้งหมด</button>` : ''}<button class="btn mint" data-save>${ic('check')} บันทึกใบเสร็จนี้</button>`,
+        onClose: () => { if (!done) resolve({ result: 'cancel' }); },
+      });
+      $('[data-x]', m.el).onclick = () => m.close();
+      const half = (role, label, name, disabled) => {
+        const x = st[role], cur = x.neu || x.orig;
+        return `<div class="sig-half ${disabled ? 'disabled' : ''}"><h4>${label}</h4><div class="who">${esc(name || (disabled ? 'ไม่มีชื่อผู้ปกครอง' : '-'))}</div>
+          <div class="sig-box">${cur ? `<img src="${cur}" alt="">` : '<span class="small">ยังไม่มีลายเซ็น</span>'}</div>
+          <div style="min-height:18px">${x.neu ? '<span class="sig-badge new">ลายเซ็นใหม่</span>' : x.orig ? '<span class="sig-badge">ลายเซ็นเดิม</span>' : ''}</div>
+          <div class="btns">${disabled ? '' : `<button class="btn sm soft" data-sign="${role}">${ic('pen')} ${cur ? 'เปลี่ยนลายเซ็น' : 'เซ็นชื่อ'}</button>`}
+            ${x.neu ? `<button class="btn sm ghost" data-undo="${role}">${ic('undo')} ${x.orig ? 'ใช้อันเดิม' : 'ยกเลิก'}</button>` : ''}</div></div>`;
+      };
+      const draw = () => {
+        $('#sgH', m.el).innerHTML = half('student', 'นักเรียน', row.student.name, false) + half('parent', 'ผู้ปกครอง', row.parent, !String(row.parent || '').trim());
+        $$('[data-sign]', m.el).forEach((b) => (b.onclick = async () => {
+          const role = b.dataset.sign;
+          const img = await captureSignature(`ลายเซ็น${role === 'student' ? 'นักเรียน: ' + row.student.name : 'ผู้ปกครอง: ' + row.parent}`);
+          if (img) { st[role].neu = img; draw(); }
+        }));
+        $$('[data-undo]', m.el).forEach((b) => (b.onclick = () => { st[b.dataset.undo].neu = ''; draw(); }));
+      };
+      api('currentSigs', { student_id: row.student.student_id, parent_name: row.parent })
+        .then((c) => { st.student.orig = c.student || ''; st.parent.orig = c.parent || ''; draw(); })
+        .catch(() => draw());
+      const payload = () => {
+        const one = (x) => (x.neu ? { image: x.neu } : x.orig ? { keep: true } : null);
+        return { sig_student: one(st.student), sig_parent: String(row.parent || '').trim() ? one(st.parent) : null };
+      };
+      const go = (result) => async (e) => {
+        await quiet(busy(e.currentTarget, async () => {
+          const res = await save(payload());
+          done = true; m.close(); resolve({ result, res });
+        }));
+      };
+      $('[data-save]', m.el).onclick = go('saved');
+      if ($('[data-all]', m.el)) $('[data-all]', m.el).onclick = go('all');
+      $('[data-stop]', m.el).onclick = () => m.close();
+    });
   }
 
   // ================= Income entry (multi-row) =================
@@ -953,7 +1207,8 @@
           <div class="field"><label>รายการ (ค่าเริ่มต้น)</label>${incomeItemField('id="eItem"', defaultIncomeItem())}</div>
           <div class="field"><label>จำนวนเงิน (ค่าเริ่มต้น)</label><input type="number" class="input" id="eAmt" min="0" step="0.01" placeholder="0.00"></div>
           <div class="field"><label>${METHOD_LABEL} (ค่าเริ่มต้น)</label><select class="input" id="eMethod">${METHODS.map((x) => `<option>${x}</option>`).join('')}</select></div>
-        </div><div class="small" style="padding-bottom:12px">ค่าเริ่มต้นจะถูกใส่ให้ทุกแถวที่เพิ่มใหม่ · แต่ละแถวออกใบเสร็จ 1 ใบต่อนักเรียน 1 คน · กด <b>Enter</b> เพื่อไปช่องถัดไป ·
+        </div><div class="grid2"><div class="field"><label>ผู้รับเงิน (ลงชื่อในใบเสร็จ)</label>${receiverSelect('id="eRcv"', defaultReceiverId())}</div>
+          <div class="field"><label>&nbsp;</label><span class="small" style="padding-top:10px">${S.receivers.length ? 'เลือกได้ว่าใครเป็นผู้รับเงินของใบเสร็จชุดนี้' : 'ยังไม่มีรายชื่อผู้รับเงิน · ตั้งได้ที่เมนู "ผู้รับเงิน & ลายเซ็น"'}</span></div></div><div class="small" style="padding-bottom:12px">ค่าเริ่มต้นจะถูกใส่ให้ทุกแถวที่เพิ่มใหม่ · แต่ละแถวออกใบเสร็จ 1 ใบต่อนักเรียน 1 คน · กด <b>Enter</b> เพื่อไปช่องถัดไป ·
           ค้นหาจาก<b>ชื่อผู้ปกครอง</b>ก่อนก็ได้ ระบบจะแสดงนักเรียนที่ผูกไว้ให้เลือก${!(S.incomeCategories || []).length ? ` · <span style="color:var(--pink-d)">ยังไม่มีหมวดหมู่รายรับ${isAdmin() ? ' (เพิ่มได้ที่เมนู "หมวดหมู่รายรับ")' : ' (ให้แอดมินเพิ่ม)'} จึงพิมพ์รายการเองได้</span>` : ''}</div></div>
         <div class="table-wrap"><table class="tbl responsive entry-table"><thead><tr>
           <th>#</th><th style="min-width:230px">นักเรียน (ค้นหาจากรหัส/ชื่อ)</th><th style="min-width:190px">ชื่อผู้ปกครอง</th><th style="min-width:170px">รายการ</th>
@@ -1078,7 +1333,7 @@
 
     $('#eSave', m.el).onclick = async () => {
       const date = $('#eDate', m.el).value || todayISO();
-      const todo = rows.filter((r) => r.student || Number(r.amount) > 0 || r.images.length);
+      const todo = rows.filter((r) => r.student || r.images.length); // แถวที่ยังไม่ได้เลือกนักเรียน (มีแค่ยอดเริ่มต้น) = ข้าม
       if (!todo.length) { toast('ยังไม่มีรายการให้บันทึก', 'err'); return; }
       const bad = todo.find((r) => !r.student || !(Number(r.amount) > 0) || !String(r.item).trim());
       if (bad) {
@@ -1086,30 +1341,38 @@
         toast(`แถวที่ ${i}: ${!bad.student ? 'ยังไม่ได้เลือกนักเรียน' : !String(bad.item).trim() ? 'กรุณากรอกรายการ' : 'จำนวนเงินต้องมากกว่า 0'}`, 'err');
         return;
       }
-      const pg = progressModal('กำลังบันทึกรายรับ');
+      const rcv = ($('#eRcv', m.el) || {}).value || '';
+      LS.set('ca_last_receiver', rcv);
       const done = [];
-      let failed = null;
+      let failed = null, stopped = false, bulk = false, pg = null;
+      const afterSave = (r, res) => {
+        done.push(res);
+        // ระบบบันทึกชื่อผู้ปกครองให้แล้ว → ใช้ได้ทันทีในแถวถัดไป
+        const pn = String(r.parent || '').trim();
+        if (pn && !(S.parentsByStudent[res.student_id] || []).length) S.parentsByStudent[res.student_id] = [pn];
+        rows.splice(rows.indexOf(r), 1);
+        const tr = $(`tr[data-key="${r.key}"]`, body); tr && tr.remove();
+      };
       for (let i = 0; i < todo.length; i++) {
         const r = todo[i];
-        pg.set(i, todo.length, `บันทึก ${i + 1} / ${todo.length}: ${r.student.name}${r.images.length ? ` (อัปโหลดรูป ${r.images.length} รูป)` : ''}`);
+        const base = { date, student_id: r.student.student_id, parent_name: r.parent, item: r.item, amount: Number(r.amount), method: r.method, note: r.note, images: r.images, receiver_id: rcv };
         try {
-          const res = await api('saveIncome', { date, student_id: r.student.student_id, parent_name: r.parent, item: r.item, amount: Number(r.amount), method: r.method, note: r.note, images: r.images });
-          done.push(res);
-          // ระบบบันทึกชื่อผู้ปกครองให้แล้ว → ใช้ได้ทันทีในแถวถัดไป
-          const pn = String(r.parent || '').trim();
-          if (pn && !(S.parentsByStudent[res.student_id] || []).length) S.parentsByStudent[res.student_id] = [pn];
-          rows.splice(rows.indexOf(r), 1);
-          const tr = $(`tr[data-key="${r.key}"]`, body); tr && tr.remove();
+          if (!bulk) {
+            const out = await signatureStep(r, i, todo.length, (sig) => api('saveIncome', Object.assign({}, base, sig)));
+            if (out.result === 'cancel') { stopped = true; break; }
+            afterSave(r, out.res);
+            if (out.result === 'all' && i < todo.length - 1) { bulk = true; pg = progressModal('กำลังบันทึกรายการที่เหลือ'); }
+          } else {
+            pg.set(i, todo.length, `บันทึก ${i + 1} / ${todo.length}: ${r.student.name}${r.images.length ? ` (อัปโหลดรูป ${r.images.length} รูป)` : ''}`);
+            afterSave(r, await api('saveIncome', Object.assign({}, base, { sig_student: { keep: true }, sig_parent: { keep: true } })));
+          }
         } catch (e) { failed = { row: r, error: e.message }; break; }
       }
-      pg.set(todo.length, todo.length, 'เสร็จสิ้น');
-      pg.close();
+      if (pg) pg.close();
       invalidate();
-      if (failed) {
-        toast(`บันทึกไม่สำเร็จ (${failed.row.student.name}): ${failed.error}`, 'err');
-        if (!rows.length) addRow();
-        updateSum();
-      } else m.close();
+      if (failed) toast(`บันทึกไม่สำเร็จ (${failed.row.student.name}): ${failed.error}`, 'err');
+      if (failed || stopped) { if (!rows.length) addRow(); updateSum(); }
+      else m.close();
       if (done.length) { route(); showSavedReceipts('income', done); }
     };
   }
@@ -1137,8 +1400,10 @@
       title: `แก้ไขรายรับ ${esc(r.receipt_no)}`,
       body: `<div class="field"><label>นักเรียน</label><input class="input" id="uStu" value="${esc(student.student_id + ' ' + student.name)}" autocomplete="off"><span class="hint" id="uCls">ชั้น ${esc(classOf(student) || '-')}</span></div>
         <div class="field"><label>ชื่อผู้ปกครอง</label><input class="input" id="uPar" value="${esc(r.parent_name)}" list="uPl"><datalist id="uPl">${(S.parentsByStudent[r.student_id] || []).map((p) => `<option value="${esc(p)}">`).join('')}</datalist></div>
-        <div class="grid2"><div class="field"><label>วันที่</label><input type="date" class="input" id="uDate" value="${esc(r.date)}"></div>
+        <div class="grid3"><div class="field"><label>วันที่</label><input type="date" class="input" id="uDate" value="${esc(r.date)}"></div>
+          <div class="field"><label>เวลารับเงิน</label><input type="time" class="input" id="uTime" value="${esc(r.time || String(r.created_at || '').slice(11, 16))}"></div>
           <div class="field"><label>จำนวนเงิน</label><input type="number" step="0.01" class="input" id="uAmt" value="${esc(r.amount)}"></div></div>
+        <div class="field"><label>ผู้รับเงิน</label>${receiverSelect('id="uRcv"', r.receiver_id || '')}<span class="hint">เปลี่ยนผู้รับเงิน = ใช้ชื่อและลายเซ็นปัจจุบันของคนใหม่</span></div>
         <div class="field"><label>รายการ</label>${incomeItemField('id="uItem"', r.item)}</div>
         <div class="grid2"><div class="field"><label>${METHOD_LABEL}</label><select class="input" id="uMet">${METHODS.map((x) => `<option ${x === r.method ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
           <div class="field"><label>หมายเหตุ</label><input class="input" id="uNote" value="${esc(r.note)}"></div></div>
@@ -1148,7 +1413,7 @@
     attachStudentSearch($('#uStu', m.el), (s) => { student = s; $('#uStu', m.el).value = `${s.student_id} ${s.name}`; $('#uCls', m.el).textContent = 'ชั้น ' + (classOf(s) || '-'); });
     $('[data-c]', m.el).onclick = m.close;
     $('[data-s]', m.el).onclick = (e) => quiet(busy(e.currentTarget, async () => {
-      await api('updateIncome', { receipt_no: r.receipt_no, student_id: student.student_id, parent_name: $('#uPar', m.el).value, date: $('#uDate', m.el).value, amount: Number($('#uAmt', m.el).value), item: $('#uItem', m.el).value, method: $('#uMet', m.el).value, note: $('#uNote', m.el).value });
+      await api('updateIncome', { receipt_no: r.receipt_no, student_id: student.student_id, parent_name: $('#uPar', m.el).value, date: $('#uDate', m.el).value, time: $('#uTime', m.el).value, receiver_id: $('#uRcv', m.el).value, amount: Number($('#uAmt', m.el).value), item: $('#uItem', m.el).value, method: $('#uMet', m.el).value, note: $('#uNote', m.el).value });
       toast('แก้ไขเรียบร้อย', 'ok'); m.close(); invalidate(); route();
     }));
   }
@@ -1324,6 +1589,7 @@
             ${r.status === 'cancelled' ? `<p class="small" style="color:var(--pink-d)">ยกเลิกแล้ว: ${esc(r.cancel_reason)}</p>` : ''}
             ${r.updated_at ? `<p class="small">แก้ไขล่าสุด ${esc(r.updated_at)}</p>` : ''}
           </div>
+          ${type === 'income' ? sigCardHTML(r) : ''}
           <div class="card" style="box-shadow:none">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
               <h3 style="margin:0;white-space:nowrap">${ic('image').replace('<svg', '<svg style="width:18px;vertical-align:-3px"')} รูปหลักฐาน (${r.images.length})</h3>
@@ -1342,6 +1608,13 @@
       $('[data-a=print]', m.el).onclick = () => exportReceipts([{ type, r }], fname, 'print');
       $('[data-a=download]', m.el).onclick = (e) => quiet(busy(e.currentTarget, () => exportReceipts([{ type, r }], fname, 'download')));
       $('[data-a=share]', m.el).onclick = (e) => quiet(busy(e.currentTarget, () => exportReceipts([{ type, r }], fname, 'share')));
+      $$('[data-rsign]', m.el).forEach((b) => (b.onclick = async () => {
+        const role = b.dataset.rsign;
+        const img = await captureSignature(role === 'student' ? `ลายเซ็นนักเรียน: ${r.student_name}` : `ลายเซ็นผู้ปกครอง${r.parent_name ? ': ' + r.parent_name : ''}`);
+        if (!img) return;
+        try { r.sigs = await api('signReceipt', { receipt_no: r.receipt_no, role, image: img }); toast('บันทึกลายเซ็นแล้ว', 'ok'); invalidate(); draw(); }
+        catch (e) { toast(e.message, 'err'); }
+      }));
       if (!staff) return;
       const refreshImgs = (imgs) => { r.images = imgs; r.image_count = imgs.length; invalidate(); draw(); };
       const addBox = $('#addImgBtns', m.el);
@@ -1374,6 +1647,19 @@
       }));
     };
     draw();
+  }
+
+  /** การ์ดลายเซ็นในหน้าใบเสร็จรายรับ: ผู้บันทึกแนบให้ได้ทั้งสองฝั่ง · นักเรียน/ผู้ปกครองเซ็นของตัวเองได้ */
+  function sigCardHTML(r) {
+    const sg = r.sigs || {}, u = S.user, live = r.status !== 'cancelled';
+    const canStu = live && (isStaff() || (u.type === 'student' && u.id === r.student_id));
+    const canPar = live && (isStaff() ? !!r.parent_name : u.type === 'parent' && (u.studentIds || []).indexOf(r.student_id) >= 0);
+    const cell = (lbl, name, img, role, can) => `<div><div class="lbl">${lbl}</div><div class="sig-box">${img ? `<img src="${img}" alt="">` : '<span class="small">ยังไม่มี</span>'}</div>
+      <div class="small" style="margin:3px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(name || '-')}</div>
+      ${can ? `<button class="btn sm soft block" data-rsign="${role}">${ic('pen')} ${img ? 'เปลี่ยน' : 'เซ็นชื่อ'}</button>` : ''}</div>`;
+    return `<div class="card" style="box-shadow:none"><h3>${ic('pen').replace('<svg', '<svg style="width:18px;vertical-align:-3px"')} ลายเซ็น</h3>
+      <div class="sig-three">${cell('นักเรียน', r.student_name, sg.student, 'student', canStu)}${cell('ผู้ปกครอง', r.parent_name, sg.parent, 'parent', canPar)}${cell('ผู้รับเงิน', r.receiver_name || r.recorded_by, sg.receiver, '', false)}</div>
+      ${(u.type === 'student' || u.type === 'parent') && (canStu || canPar) ? '<p class="small" style="margin-bottom:0">เซ็นชื่อของคุณในใบเสร็จนี้ได้ ลายเซ็นจะถูกเก็บไว้ใช้ครั้งต่อไปด้วย</p>' : ''}</div>`;
   }
 
   // ================= My receipts (viewer) =================
@@ -1894,6 +2180,68 @@
   }
   PAGES.incomecats = () => categoryPage('income');
   PAGES.categories = () => categoryPage('expense');
+
+  // ================= ผู้รับเงิน & ลายเซ็น =================
+  const OWNER_LABEL = { admin: 'แอดมิน', assistant: 'ผู้ช่วยแอดมิน', student: 'นักเรียนผู้บันทึก', manual: 'แอดมินเพิ่ม' };
+  function syncReceivers(all) {
+    S.receivers = all.map((r) => ({ receiver_id: r.receiver_id, name: r.name, position: r.position, has_sig: r.has_sig }));
+    S.myReceiverId = (all.find((r) => r.mine) || {}).receiver_id || '';
+  }
+  PAGES.receivers = async function () {
+    setMain(pageHead('ผู้รับเงิน & ลายเซ็น', 'pen', 'lav', isAdmin() ? `<button class="btn" id="rvAdd">${ic('plus')} เพิ่มผู้รับเงิน</button>` : '') +
+      `<div class="two-col" style="grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)"><div class="card" id="rvMine">${loadingCard()}</div><div class="card" id="rvAll">${loadingCard()}</div></div>`);
+    const ok = guard();
+    let all = ok(await api('listReceivers'));
+    let newSig = '';
+    const draw = () => {
+      let mine = all.find((r) => r.mine) || { name: S.user.name, position: S.user.type === 'assistant' ? (S.user.detail || '') : '' };
+      const cur = newSig || mine.sig || '';
+      // เก็บค่าที่พิมพ์ไว้ก่อนวาดใหม่ (เช่น หลังเซ็นชื่อ)
+      if ($('#rvN')) mine = Object.assign({}, mine, { name: $('#rvN').value, position: $('#rvP').value });
+      $('#rvMine').innerHTML = `<h3>ลายเซ็นของฉัน (ผู้รับเงิน)</h3>
+        <p class="small" style="margin-top:-4px">ตั้งชื่อและลายเซ็นของคุณ แล้วเลือกตัวเองเป็นผู้รับเงินตอนบันทึกรายรับ ลายเซ็นจะไปอยู่ท้ายใบเสร็จ</p>
+        <div class="field"><label>ชื่อที่แสดงในใบเสร็จ</label><input class="input" id="rvN" value="${esc(mine.name || '')}"></div>
+        <div class="field"><label>ตำแหน่ง (ไม่บังคับ)</label><input class="input" id="rvP" value="${esc(mine.position || '')}" placeholder="เช่น เหรัญญิก, ครูที่ปรึกษา"></div>
+        <div class="field"><label>ลายเซ็น ${newSig ? '<span class="sig-badge new">ใหม่ (ยังไม่บันทึก)</span>' : ''}</label><div class="sig-box">${cur ? `<img src="${cur}" alt="">` : '<span class="small">ยังไม่มีลายเซ็น</span>'}</div></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn soft" id="rvSign">${ic('pen')} ${cur ? 'เปลี่ยนลายเซ็น' : 'เซ็นชื่อ'}</button>${newSig ? `<button class="btn ghost" id="rvUndo">${ic('undo')} ใช้อันเดิม</button>` : ''}<button class="btn mint" id="rvSave">${ic('check')} บันทึก</button></div>
+        <p class="small" style="margin-bottom:0">เปลี่ยนลายเซ็นแล้ว ใบเสร็จที่ออกไปก่อนหน้ายังใช้ลายเซ็นเดิม</p>`;
+      $('#rvAll').innerHTML = `<h3>รายชื่อผู้รับเงินทั้งหมด (${all.length})</h3>${all.length ? `<div class="table-wrap"><table class="tbl responsive compact-m"><tbody>
+        ${all.map((r) => `<tr><td data-label="ชื่อ"><b>${esc(r.name)}</b>${r.mine ? ' <span class="pill sky">ฉัน</span>' : ''}<div class="small">${esc(r.position || '')}${r.position ? ' · ' : ''}${OWNER_LABEL[r.owner_type] || ''}</div></td>
+          <td data-label="ลายเซ็น" style="width:130px">${r.sig ? `<img src="${r.sig}" alt="" style="max-height:38px;max-width:120px">` : '<span class="small">ยังไม่มีลายเซ็น</span>'}</td>
+          <td class="acts">${isAdmin() ? `<button class="btn icon sm ghost" data-er="${esc(r.receiver_id)}" title="แก้ไข">${ic('edit')}</button><button class="btn icon sm danger-soft" data-dr="${esc(r.receiver_id)}" title="ลบ">${ic('trash')}</button>` : ''}</td></tr>`).join('')}
+        </tbody></table></div>` : emptyHTML('ยังไม่มีผู้รับเงิน', 'pen')}`;
+      $('#rvSign').onclick = async () => { const img = await captureSignature('ลายเซ็นผู้รับเงิน'); if (img) { newSig = img; draw(); } };
+      if ($('#rvUndo')) $('#rvUndo').onclick = () => { newSig = ''; draw(); };
+      $('#rvSave').onclick = (e) => quiet(busy(e.currentTarget, async () => {
+        all = await api('saveReceiver', { mine: true, name: $('#rvN').value, position: $('#rvP').value, image: newSig || undefined });
+        newSig = ''; syncReceivers(all); toast('บันทึกแล้ว', 'ok'); draw();
+      }));
+      $$('[data-er]').forEach((b) => (b.onclick = () => openReceiverForm(all.find((r) => r.receiver_id === b.dataset.er), (list) => { all = list; syncReceivers(all); draw(); })));
+      $$('[data-dr]').forEach((b) => (b.onclick = async () => {
+        if (!(await confirmBox({ title: 'ลบผู้รับเงิน', html: '<p>ลบออกจากรายชื่อ? <br><span class="small">ใบเสร็จที่ออกไปแล้วยังมีชื่อและลายเซ็นเดิมอยู่ครบ</span></p>', ok: 'ลบ', icon: 'trash', tone: 'pink' }))) return;
+        try { all = await api('deleteReceiver', { receiver_id: b.dataset.dr }); syncReceivers(all); toast('ลบแล้ว', 'ok'); draw(); } catch (e) { toast(e.message, 'err'); }
+      }));
+    };
+    if ($('#rvAdd')) $('#rvAdd').onclick = () => openReceiverForm(null, (list) => { all = list; syncReceivers(all); draw(); });
+    draw();
+  };
+  function openReceiverForm(r, onDone) {
+    let sig = '';
+    const m = modal({
+      title: r ? 'แก้ไขผู้รับเงิน' : 'เพิ่มผู้รับเงิน',
+      body: `<div class="field"><label>ชื่อ - นามสกุล</label><input class="input" id="fN" value="${esc(r ? r.name : '')}"></div>
+        <div class="field"><label>ตำแหน่ง (ไม่บังคับ)</label><input class="input" id="fP" value="${esc(r ? r.position : '')}"></div>
+        <div class="field"><label>ลายเซ็น</label><div class="sig-box" id="fS">${r && r.sig ? `<img src="${r.sig}" alt="">` : '<span class="small">ยังไม่มีลายเซ็น</span>'}</div></div>
+        <button class="btn soft" id="fSign">${ic('pen')} เซ็นชื่อ / เปลี่ยนลายเซ็น</button>`,
+      footer: `<button class="btn ghost" data-c>ยกเลิก</button><button class="btn" data-s>${ic('check')} บันทึก</button>`,
+    });
+    $('#fSign', m.el).onclick = async () => { const img = await captureSignature('ลายเซ็นผู้รับเงิน'); if (img) { sig = img; $('#fS', m.el).innerHTML = `<img src="${img}" alt="">`; } };
+    $('[data-c]', m.el).onclick = m.close;
+    $('[data-s]', m.el).onclick = (e) => quiet(busy(e.currentTarget, async () => {
+      const list = await api('saveReceiver', { receiver_id: r ? r.receiver_id : '', name: $('#fN', m.el).value, position: $('#fP', m.el).value, image: sig || undefined });
+      m.close(); toast('บันทึกแล้ว', 'ok'); onDone(list);
+    }));
+  }
 
   // ================= Assistants (admin) =================
   PAGES.assistants = async function () {
