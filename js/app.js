@@ -355,7 +355,7 @@
    * 4) ทำพื้นหลังโปร่งใส แล้วตัดภาพให้ชิดลายเซ็นจริง
    * strength 0.5–2: มาก = เก็บเส้นจางได้มากขึ้น · region = กรอบครอบเอง {x,y,w,h} สัดส่วน 0–1
    */
-  function extractSignature(img, strength = 1, region = null) {
+  function extractSignature(img, strength = 1, region = null, keepFrame = false) {
     const NW = img.naturalWidth, NH = img.naturalHeight;
     const sx = region ? region.x * NW : 0, sy = region ? region.y * NH : 0, sw = region ? region.w * NW : NW, sh = region ? region.h * NH : NH;
     const k = Math.min(1, 1400 / Math.max(sw, sh));
@@ -424,12 +424,12 @@
       if (hs.every((v) => Math.abs(v - avg) < avg * 0.35) && g.every((c) => density(c) > 0.3)) g.forEach((c) => printed.add(c.id));
     });
     cand = cand.filter((c) => !printed.has(c.id));
-    if (!cand.length) return null;
+    if (!cand.length && !keepFrame) return null;
     const used = new Set();
     let sel;
     if (region) {
       cand.forEach((c) => { if (c.area >= minArea * 2 || cand.length < 4) used.add(c.id); });
-      if (!used.size) used.add(cand[0].id);
+      if (!used.size && cand.length) used.add(cand[0].id);
     } else {
       used.add(cand[0].id);
       sel = { x0: cand[0].x0, y0: cand[0].y0, x1: cand[0].x1, y1: cand[0].y1 };
@@ -465,9 +465,10 @@
       full[i] = Math.round(a * 255);
       if (a > 0.3) { const x = i % w, y = (i - x) / w; if (x < X0) X0 = x; if (x > X1) X1 = x; if (y < Y0) Y0 = y; if (y > Y1) Y1 = y; }
     }
-    if (X1 < 0) return null;
+    if (X1 < 0 && !keepFrame) return null;
     const pad = 4;
-    X0 = Math.max(0, X0 - pad); Y0 = Math.max(0, Y0 - pad); X1 = Math.min(w - 1, X1 + pad); Y1 = Math.min(h - 1, Y1 + pad);
+    if (keepFrame) { X0 = 0; Y0 = 0; X1 = w - 1; Y1 = h - 1; } // ได้กรอบแบบไหนเอาแบบนั้น
+    else { X0 = Math.max(0, X0 - pad); Y0 = Math.max(0, Y0 - pad); X1 = Math.min(w - 1, X1 + pad); Y1 = Math.min(h - 1, Y1 + pad); }
     const ow = X1 - X0 + 1, oh = Y1 - Y0 + 1;
     const out = document.createElement('canvas'); out.width = ow; out.height = oh;
     const ox = out.getContext('2d'), od = ox.createImageData(ow, oh);
@@ -480,6 +481,15 @@
     const rx = (region ? region.x : 0) + (X0 / w) * (region ? region.w : 1), ry = (region ? region.y : 0) + (Y0 / h) * (region ? region.h : 1);
     const rect = region || { x: rx, y: ry, w: (ow / w), h: (oh / h) };
     return { data: fitCanvas(out).toDataURL('image/png'), rect };
+  }
+
+  /** ตัดรูปตามกรอบ โดยไม่แต่งภาพ (ภาพตามที่ครอบ) */
+  function rawCrop(img, r) {
+    const NW = img.naturalWidth, NH = img.naturalHeight;
+    const sx = r.x * NW, sy = r.y * NH, sw = Math.max(1, r.w * NW), sh = Math.max(1, r.h * NH);
+    const c = document.createElement('canvas'); c.width = Math.round(sw); c.height = Math.round(sh);
+    c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+    return fitCanvas(c).toDataURL('image/jpeg', 0.92);
   }
 
   /** กรอบครอบรูปแบบลากได้: ลากในกรอบ = เลื่อน · ลากมุม = ย่อ/ขยาย · ลากนอกกรอบ = วาดกรอบใหม่ */
@@ -541,7 +551,7 @@
   /** หน้าต่างเซ็นชื่อ → คืนค่า data URL ของลายเซ็น (PNG พื้นโปร่งใส) หรือ null ถ้ายกเลิก */
   function captureSignature(title = 'ลายเซ็น', current = '') {
     return new Promise((resolve) => {
-      let result = null, done = false, img = null, strength = 1, manual = null, autoRect = null, crop = null;
+      let result = null, done = false, img = null, level = 0, manual = null, autoRect = null, crop = null;
       const m = modal({
         title: `${ic('pen')} ${esc(title)}`, size: 'lg',
         body: `${current ? `<div class="sig-current"><span class="small">ลายเซ็นปัจจุบัน (ยังใช้อยู่จนกว่าจะกด "ใช้ลายเซ็นนี้")</span><div class="sig-box"><img src="${current}" alt=""></div></div>` : ''}
@@ -549,11 +559,14 @@
           <div id="sgDraw"><div class="sig-pad"><canvas id="sgCanvas"></canvas><div class="sig-guide">เซ็นชื่อในกรอบนี้</div></div>
             <div style="display:flex;justify-content:space-between;margin-top:8px"><span class="small">ใช้นิ้ว ปากกา หรือเมาส์</span><button class="btn sm ghost" id="sgClear">${ic('trash')} ล้าง</button></div></div>
           <div id="sgPhoto" style="display:none">
-            <p class="small" style="margin-top:0">ถ่ายรูปหรือเลือกรูปลายเซ็นบนกระดาษสีอ่อน ระบบจะตัดให้เหลือเฉพาะลายเซ็นและทำพื้นหลังโปร่งใส</p>
+            <p class="small" style="margin-top:0">ถ่ายรูปหรือเลือกรูปลายเซ็นบนกระดาษสีอ่อน ระบบจะครอบตรงลายเซ็นให้ (กด "ครอบเอง" เพื่อปรับกรอบ) · แถบเลื่อนกึ่งกลาง = ภาพตามที่ครอบ · เลื่อนแถบ = ตัดพื้นหลังเหลือแต่ลายเซ็น</p>
             <input type="file" accept="image/*" capture="environment" id="sgCamF" hidden><input type="file" accept="image/*" id="sgFileF" hidden>
             <div class="sig-preview" id="sgPrev"><span class="small">ยังไม่ได้เลือกรูป</span></div>
-            <div class="map-opts" id="sgAdj" style="display:none">ความเข้มของเส้น <input type="range" min="0.5" max="2" step="0.1" value="1" id="sgStr" style="width:140px">
-              <button class="btn sm soft" id="sgCropBtn">${ic('crop')} ครอบเอง</button><button class="btn sm ghost" id="sgRe">${ic('camera')} เลือกรูปใหม่</button></div>
+            <div id="sgAdj" style="display:none;margin-top:10px">
+              <div class="sig-slider"><span>ตัดพื้นหลังมาก<br>เส้นบางลง</span><input type="range" min="-10" max="10" step="1" value="0" id="sgStr"><span>ตัดพื้นหลัง<br>เส้นเข้มขึ้น</span></div>
+              <div class="small" id="sgLvl" style="text-align:center;margin:2px 0 8px"></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"><button class="btn sm soft" id="sgCropBtn">${ic('crop')} ครอบเอง</button><button class="btn sm ghost" id="sgMid">${ic('undo')} กลับกึ่งกลาง</button><button class="btn sm ghost" id="sgRe">${ic('camera')} เลือกรูปใหม่</button></div>
+            </div>
             <div id="sgCrop" style="display:none;margin-top:10px">
               <p class="small" style="margin:0 0 6px">ลากในกรอบเพื่อเลื่อน · ลากมุมสีม่วงเพื่อย่อ/ขยาย · ลากนอกกรอบเพื่อวาดกรอบใหม่ · ปล่อยนิ้วแล้วภาพตัวอย่างด้านบนจะเปลี่ยนตามทันที</p>
               <div class="crop-holder" id="sgCropBox"></div>
@@ -585,33 +598,46 @@
       $('#sgClear', m.el).onclick = () => { ctx.clearRect(0, 0, cv.width, cv.height); inked = false; $('.sig-guide', pad).style.display = ''; };
       // --- รูป ---
       let mode = 'draw';
+      // กรอบที่ใช้: ครอบเอง หรือกรอบที่ระบบหาให้ (ขยายขอบเล็กน้อยกันเส้นขาด)
+      const frame = () => {
+        if (manual) return manual;
+        if (!autoRect) return { x: 0, y: 0, w: 1, h: 1 };
+        const p = 0.015, x = Math.max(0, autoRect.x - p), y = Math.max(0, autoRect.y - p);
+        return { x, y, w: Math.min(1 - x, autoRect.w + p * 2), h: Math.min(1 - y, autoRect.h + p * 2) };
+      };
+      // แถบเลื่อน: กึ่งกลาง (0) = ภาพตามที่ครอบ · เลื่อนออกจากกลาง = ตัดพื้นหลังเหลือแต่ลายเซ็น (ซ้ายเส้นบาง ขวาเส้นเข้ม)
+      const strengthOf = (v) => (v > 0 ? 1 + v * 0.1 : 1 + v * 0.05);
       const showPreview = () => {
         const prev = $('#sgPrev', m.el);
-        const out = img ? extractSignature(img, strength, manual) : null;
-        result = out ? out.data : null;
-        if (out && !manual) autoRect = out.rect;
-        prev.innerHTML = result ? `<img src="${result}" alt="ลายเซ็น"><span class="sig-badge ${manual ? 'new' : ''}" style="position:absolute;top:6px;left:6px">${manual ? 'ครอบเอง' : 'ครอบอัตโนมัติ'}</span>` : '<span class="small" style="color:var(--pink-d)">หาลายเซ็นในรูปไม่พบ ลองกด "ครอบเอง" หรือถ่ายใหม่ให้เห็นลายเซ็นชัดๆ บนพื้นสีอ่อน</span>';
-        $('#sgAdj', m.el).style.display = img ? '' : 'none';
+        if (!img) { result = null; return; }
+        const f = frame();
+        if (level === 0) result = rawCrop(img, f);
+        else { const out = extractSignature(img, strengthOf(level), f, true); result = out ? out.data : null; }
+        prev.innerHTML = result ? `<img src="${result}" alt="ลายเซ็น"><span class="sig-badge ${manual ? 'new' : ''}" style="position:absolute;top:6px;left:6px">${manual ? 'ครอบเอง' : 'ครอบอัตโนมัติ'}${level === 0 ? ' · ภาพตามที่ครอบ' : ' · ตัดพื้นหลังแล้ว'}</span>` : '<span class="small" style="color:var(--pink-d)">ไม่พบเส้นลายเซ็น ลองเลื่อนแถบไปทางขวา หรือกด "ครอบเอง"</span>';
+        $('#sgLvl', m.el).textContent = level === 0 ? 'กึ่งกลาง: ภาพตามที่ครอบ (ยังไม่ตัดพื้นหลัง) — เลื่อนแถบเพื่อตัดพื้นหลังเหลือแต่ลายเซ็น' : level > 0 ? `ตัดพื้นหลังแล้ว · เส้นเข้มขึ้น +${level}` : `ตัดพื้นหลังแล้ว · เส้นบางลง ${level}`;
+        $('#sgAdj', m.el).style.display = '';
       };
       const pick = async (f) => {
         if (!f) return;
-        try { img = await loadImageFile(f); manual = null; autoRect = null; crop = null; $('#sgCrop', m.el).style.display = 'none'; showPreview(); }
-        catch (e) { toast(e.message, 'err'); }
+        try {
+          img = await loadImageFile(f); manual = null; crop = null; level = 0; $('#sgStr', m.el).value = 0;
+          const a = extractSignature(img, 1); autoRect = a ? a.rect : null; // หากรอบลายเซ็นให้อัตโนมัติ
+          $('#sgCrop', m.el).style.display = 'none'; showPreview();
+        } catch (e) { toast(e.message, 'err'); }
       };
       $('#sgCropBtn', m.el).onclick = () => {
         $('#sgCrop', m.el).style.display = '';
-        // เริ่มจากกรอบที่ระบบครอบให้ (ขยายออกนิดหน่อย) แล้วให้ผู้ใช้ปรับต่อ
-        const a = manual || (autoRect ? { x: autoRect.x - 0.03, y: autoRect.y - 0.03, w: autoRect.w + 0.06, h: autoRect.h + 0.06 } : null);
         // เปิดกรอบครอบเอง = ใช้กรอบนี้ทันที และทุกครั้งที่ลากเสร็จ ภาพตัวอย่างเปลี่ยนตาม
-        crop = cropEditor($('#sgCropBox', m.el), img, a, (r) => { manual = r; showPreview(); });
+        crop = cropEditor($('#sgCropBox', m.el), img, frame(), (r) => { manual = r; showPreview(); });
         manual = crop.get(); showPreview();
         $('#sgCropBox', m.el).scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       };
+      $('#sgMid', m.el).onclick = () => { level = 0; $('#sgStr', m.el).value = 0; showPreview(); };
       $('#sgCropOk', m.el).onclick = () => { manual = crop.get(); $('#sgCrop', m.el).style.display = 'none'; showPreview(); $('#sgPrev', m.el).scrollIntoView({ block: 'nearest', behavior: 'smooth' }); };
       $('#sgCropAuto', m.el).onclick = () => { manual = null; crop = null; $('#sgCrop', m.el).style.display = 'none'; showPreview(); };
       $('#sgCamF', m.el).onchange = (e) => { pick(e.target.files[0]); e.target.value = ''; };
       $('#sgFileF', m.el).onchange = (e) => { pick(e.target.files[0]); e.target.value = ''; };
-      $('#sgStr', m.el).oninput = (e) => { strength = +e.target.value; showPreview(); };
+      $('#sgStr', m.el).oninput = (e) => { level = +e.target.value; showPreview(); };
       $('#sgRe', m.el).onclick = () => (mode === 'cam' ? $('#sgCamF', m.el) : $('#sgFileF', m.el)).click();
       $$('[data-st]', m.el).forEach((t) => (t.onclick = () => {
         mode = t.dataset.st;
