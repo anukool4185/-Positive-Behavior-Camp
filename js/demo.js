@@ -75,6 +75,13 @@
     row.image_count = IMG[row.receipt_no].length;
   };
 
+  function lines(d) {
+    const L = (Array.isArray(d.items) ? d.items : [{ item: d.item, category: d.category, amount: d.amount }])
+      .map((l) => ({ item: String(l.item || '').trim(), category: l.category || '', amount: Math.round((Number(l.amount) || 0) * 100) / 100 })).filter((l) => l.item || l.amount);
+    if (!L.length) err('กรุณากรอกรายการอย่างน้อย 1 รายการ');
+    L.forEach((l, i) => { if (!l.item) err(`รายการที่ ${i + 1}: กรุณากรอกชื่อรายการ`); if (!(l.amount > 0)) err(`รายการที่ ${i + 1}: จำนวนเงินต้องมากกว่า 0`); });
+    return { item: L.map((l) => l.item).join(', '), category: [...new Set(L.map((l) => l.category).filter(Boolean))].join(', '), amount: Math.round(L.reduce((a, l) => a + l.amount, 0) * 100) / 100, items: JSON.stringify(L) };
+  }
   const R = {
     publicInfo: () => ({ settings: pubSettings() }),
     login: (d) => {
@@ -153,15 +160,15 @@
       r.updated_at = now() + ' โดย ' + sess.name; return clone(r);
     },
     saveExpense: (d, sess) => {
-      if (!(d.amount > 0)) err('จำนวนเงินต้องมากกว่า 0');
+      const L = lines(d);
       const date = d.date || today();
-      const r = { receipt_no: nextNo(db.expense, 'EX', be(date)), date, item: d.item, payee: d.payee, category: d.category, amount: +d.amount, note: d.note, folder_id: '', folder_url: '', image_count: 0, recorded_by: sess.name, created_at: now(), updated_at: '', status: 'active', cancel_reason: '' };
+      const r = { receipt_no: nextNo(db.expense, 'EX', be(date)), date, item: L.item, payee: d.payee || '', category: L.category, amount: L.amount, items: L.items, note: d.note || '', folder_id: '', folder_url: '', image_count: 0, recorded_by: sess.name, created_at: now(), updated_at: '', status: 'active', cancel_reason: '' };
       attach(r, d.images); db.expense.push(r); return clone(r);
     },
     updateExpense: (d, sess) => {
       const r = db.expense.find((x) => x.receipt_no === d.receipt_no); if (!r) err('ไม่พบใบเสร็จ');
-      ['date', 'item', 'payee', 'category', 'note'].forEach((k) => d[k] !== undefined && (r[k] = d[k]));
-      if (d.amount !== undefined) r.amount = +d.amount;
+      ['date', 'payee', 'note'].forEach((k) => d[k] !== undefined && (r[k] = d[k]));
+      if (d.items) Object.assign(r, lines(d));
       r.updated_at = now() + ' โดย ' + sess.name; return clone(r);
     },
     addImages: (d) => { const r = tbl(d.type).find((x) => x.receipt_no === d.receipt_no); attach(r, d.images); return images(r.receipt_no); },
