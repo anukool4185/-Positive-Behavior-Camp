@@ -12,7 +12,14 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700&family=Sarabun:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/style.css" />
+  <meta http-equiv="Cache-Control" content="no-cache" />
+  <!-- หน้าโหลดระหว่างรอไฟล์ (css จริงโหลดพร้อมเลขเวอร์ชันด้านล่าง) -->
+  <style>
+    body { margin: 0; background: #f7f4fd; font-family: 'Sarabun', system-ui, sans-serif; }
+    .boot { min-height: 100vh; display: grid; place-content: center; justify-items: center; gap: 14px; color: #8a84a3; }
+    .boot img { width: 110px; }
+    #printArea, #renderArea { display: none; }
+  </style>
 </head>
 <body>
   <div id="app">
@@ -31,9 +38,33 @@
   <div id="toastRoot"></div>
   <div id="dropdownRoot"></div>
 
-  <script src="js/config.js"></script>
-  <script src="js/vendor/qrcode.js"></script>
-  <script src="js/demo.js"></script>
-  <script src="js/app.js"></script>
+  <!-- ตัวโหลดไฟล์ + อัปเดตอัตโนมัติ: อ่านเลขเวอร์ชันล่าสุดจาก version.json แล้วโหลดไฟล์ด้วยเลขนั้น
+       ทำให้เบราว์เซอร์ไม่ใช้ไฟล์เก่าที่จำไว้ (cache) เมื่อมีการอัปไฟล์ใหม่ขึ้น GitHub -->
+  <script>
+    (function () {
+      var FALLBACK = '1.3.0';
+      function load(v) {
+        window.APP_VERSION = v;
+        var q = '?v=' + encodeURIComponent(v);
+        var css = document.createElement('link');
+        css.rel = 'stylesheet'; css.href = 'css/style.css' + q;
+        document.head.appendChild(css);
+        var files = ['js/config.js' + q, 'js/vendor/qrcode.js', 'js/demo.js' + q, 'js/app.js' + q];
+        (function next(i) {
+          if (i >= files.length) return;
+          var s = document.createElement('script');
+          s.src = files[i];
+          s.onload = s.onerror = function () { next(i + 1); };
+          document.body.appendChild(s);
+        })(0);
+      }
+      var done = false;
+      var timer = setTimeout(function () { if (!done) { done = true; load(FALLBACK); } }, 4000);
+      fetch('version.json?t=' + Date.now(), { cache: 'no-store' })
+        .then(function (r) { return r.json(); })
+        .then(function (j) { if (!done) { done = true; clearTimeout(timer); load(j.version || FALLBACK); } })
+        .catch(function () { if (!done) { done = true; clearTimeout(timer); load(FALLBACK); } });
+    })();
+  </script>
 </body>
 </html>
