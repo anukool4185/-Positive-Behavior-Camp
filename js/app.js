@@ -777,8 +777,8 @@
     if (!q) return S.students.slice(0, 30);
     const starts = [], has = [];
     for (const s of S.students) {
-      if (s.student_id.toLowerCase().startsWith(q)) starts.push(s);
-      else if ((s.student_id + ' ' + s.name).toLowerCase().includes(q)) has.push(s);
+      if (s.student_id.toLowerCase().startsWith(q) || String(s.first_name || '').toLowerCase().startsWith(q)) starts.push(s);
+      else if ((s.student_id + ' ' + s.name + ' ' + (s.last_name || '')).toLowerCase().includes(q)) has.push(s);
       if (starts.length > 40) break;
     }
     return starts.concat(has).slice(0, 40);
@@ -1318,7 +1318,7 @@
     $('#fG').insertAdjacentHTML('beforeend', grades.map((g) => `<option>${esc(g)}</option>`).join(''));
     $('#sExp').onclick = (e) => quiet(busy(e.currentTarget, async () => {
       const X = await lib('xlsx');
-      const ws = X.utils.json_to_sheet(all.map((s) => ({ 'รหัสนักเรียน': s.student_id, 'ชื่อ': s.first_name, 'นามสกุล': s.last_name, 'ชั้น': s.grade, 'ห้อง': s.room, 'เบอร์โทร': s.phone, 'สิทธิ์': s.role === 'staff' ? 'ผู้บันทึก' : 'ดูอย่างเดียว' })));
+      const ws = X.utils.json_to_sheet(all.map((s) => ({ 'รหัสนักเรียน': s.student_id, 'คำนำหน้า': s.prefix || '', 'ชื่อ': s.first_name, 'นามสกุล': s.last_name, 'ชั้น': s.grade, 'ห้อง': s.room, 'เบอร์โทร': s.phone, 'สิทธิ์': s.role === 'staff' ? 'ผู้บันทึก' : 'ดูอย่างเดียว' })));
       const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, ws, 'นักเรียน');
       X.writeFile(wb, 'ฐานข้อมูลนักเรียน.xlsx');
     }));
@@ -1327,11 +1327,11 @@
       const q = $('#qS').value.trim().toLowerCase(), g = $('#fG').value, f = $('#fR').value;
       const list = all.filter((s) => (!g || s.grade === g) &&
         (!f || (f === 'staff' ? s.role === 'staff' : f === 'nophone' ? !s.phone : !!s.phone)) &&
-        (!q || [s.student_id, s.first_name, s.last_name, s.phone].join(' ').toLowerCase().includes(q)));
+        (!q || [s.student_id, s.prefix, s.first_name, s.last_name, s.phone].join(' ').toLowerCase().includes(q)));
       const shown = list.slice(0, limit);
       $('#sList').innerHTML = `<p class="small">ทั้งหมด ${all.length} คน · แสดง ${shown.length} จาก ${list.length} · ผู้บันทึก ${all.filter((s) => s.role === 'staff').length} คน</p>` + (list.length ? `<div class="table-wrap"><table class="tbl responsive"><thead><tr>
         <th>รหัส</th><th>ชื่อ - นามสกุล</th><th>ชั้น</th><th>ห้อง</th><th>เบอร์โทร (รหัสผ่าน)</th><th>สิทธิ์บันทึกรายรับ-รายจ่าย</th><th></th></tr></thead><tbody>
-        ${shown.map((s) => `<tr><td data-label="รหัส"><span class="no">${esc(s.student_id)}</span></td><td data-label="ชื่อ"><b>${esc(s.first_name)} ${esc(s.last_name)}</b></td>
+        ${shown.map((s) => `<tr><td data-label="รหัส"><span class="no">${esc(s.student_id)}</span></td><td data-label="ชื่อ">${s.prefix ? `<span class="small">${esc(s.prefix)}</span>` : ''}<b>${esc(s.first_name)} ${esc(s.last_name)}</b></td>
           <td data-label="ชั้น">${esc(s.grade)}</td><td data-label="ห้อง">${esc(s.room)}</td>
           <td data-label="เบอร์โทร">${s.phone ? esc(fmtPhone(s.phone)) : '<span class="pill gray">ยังไม่ตั้ง</span>'}</td>
           <td data-label="สิทธิ์บันทึก"><label class="switch" title="ให้สิทธิ์บันทึก"><input type="checkbox" data-role="${esc(s.student_id)}" ${s.role === 'staff' ? 'checked' : ''}><span></span></label> <span class="small">${s.role === 'staff' ? 'ผู้บันทึก' : 'ดูอย่างเดียว'}</span></td>
@@ -1362,18 +1362,19 @@
 
   function openStudentForm(s) {
     const edit = !!s;
-    s = s || { student_id: '', first_name: '', last_name: '', grade: '', room: '', phone: '' };
+    s = s || { student_id: '', prefix: '', first_name: '', last_name: '', grade: '', room: '', phone: '' };
     const m = modal({
       title: edit ? 'แก้ไขข้อมูลนักเรียน' : 'เพิ่มนักเรียน',
       body: `<div class="field"><label>รหัสนักเรียน</label><input class="input" id="sId" value="${esc(s.student_id)}"></div>
-        <div class="grid2"><div class="field"><label>ชื่อ</label><input class="input" id="sFn" value="${esc(s.first_name)}"></div><div class="field"><label>นามสกุล</label><input class="input" id="sLn" value="${esc(s.last_name)}"></div></div>
+        <div class="grid3"><div class="field"><label>คำนำหน้า</label><input class="input" id="sPx" list="pxList" value="${esc(s.prefix || '')}" placeholder="ด.ช. / ด.ญ. / นาย"><datalist id="pxList">${['ด.ช.', 'ด.ญ.', 'นาย', 'นางสาว', 'นาง', 'เด็กชาย', 'เด็กหญิง'].map((x) => `<option value="${x}">`).join('')}</datalist></div>
+          <div class="field"><label>ชื่อ</label><input class="input" id="sFn" value="${esc(s.first_name)}"></div><div class="field"><label>นามสกุล</label><input class="input" id="sLn" value="${esc(s.last_name)}"></div></div>
         <div class="grid2"><div class="field"><label>ชั้น</label><input class="input" id="sG" value="${esc(s.grade)}" placeholder="เช่น ม.1"></div><div class="field"><label>ห้อง</label><input class="input" id="sR" value="${esc(s.room)}" placeholder="เช่น 2"></div></div>
         <div class="field"><label>เบอร์โทร (รหัสผ่าน)</label><input class="input" id="sP" inputmode="tel" value="${esc(s.phone)}" placeholder="เว้นว่างไว้ให้นักเรียนตั้งเองตอนเข้าครั้งแรก"></div>`,
       footer: `<button class="btn ghost" data-c>ยกเลิก</button><button class="btn" data-s>${ic('check')} บันทึก</button>`,
     });
     $('[data-c]', m.el).onclick = m.close;
     $('[data-s]', m.el).onclick = (e) => quiet(busy(e.currentTarget, async () => {
-      const d = { original_id: edit ? s.student_id : '', student_id: $('#sId', m.el).value.trim(), first_name: $('#sFn', m.el).value, last_name: $('#sLn', m.el).value, grade: $('#sG', m.el).value, room: $('#sR', m.el).value, phone: normPhone($('#sP', m.el).value) };
+      const d = { original_id: edit ? s.student_id : '', student_id: $('#sId', m.el).value.trim(), prefix: $('#sPx', m.el).value.trim(), first_name: $('#sFn', m.el).value, last_name: $('#sLn', m.el).value, grade: $('#sG', m.el).value, room: $('#sR', m.el).value, phone: normPhone($('#sP', m.el).value) };
       if (!d.student_id) throw new Error('กรุณากรอกรหัสนักเรียน');
       await api('saveStudent', d);
       toast('บันทึกแล้ว', 'ok'); m.close(); await quiet(loadBootstrap()); route();
@@ -1383,6 +1384,7 @@
   // ================= Excel import with column mapping =================
   const SYS_FIELDS = [
     { k: 'student_id', label: 'รหัสนักเรียน', req: true, re: /รหัส|เลขประจำตัว|student.?id|^id$/i },
+    { k: 'prefix', label: 'คำนำหน้า', hint: 'ไม่บังคับ', re: /คำนำหน้า|^คำนำ|prefix|^title$/i },
     { k: 'first_name', label: 'ชื่อ', re: /^ชื่อ$|ชื่อจริง|first|^name$/i },
     { k: 'last_name', label: 'นามสกุล', re: /นามสกุล|^สกุล|last|surname/i },
     { k: 'grade', label: 'ชั้น', re: /ชั้น|ระดับ|grade|class|level/i },
@@ -1406,8 +1408,15 @@
     if (!m) m = v.match(/^((?:ม|ป|อ|ปวช|ปวส)\.?\s?\d)\.(\d+)$/); // ม.1.3
     return m ? { grade: m[1].replace(/\s+/g, ''), room: m[2] } : { grade: v, room: '' };
   }
+  /** "ด.ช.กิตติ" → { prefix: "ด.ช.", rest: "กิตติ" } */
+  function splitPrefix(v) {
+    v = String(v || '').trim();
+    const m = v.match(PREFIX_RE);
+    return m ? { prefix: m[1].replace(/\s+/g, ''), rest: v.slice(m[0].length).trim() } : { prefix: '', rest: v };
+  }
   const SPLIT_OPTS = [
     ['all', 'ใช้ทั้งหมด'],
+    ['name_prefix', 'แยกเอาคำนำหน้า (ด.ช.กิตติ → ด.ช.)'],
     ['name_first', 'แยกเอาชื่อ (ตัดนามสกุลออก)'],
     ['name_last', 'แยกเอานามสกุล (คำสุดท้าย)'],
     ['cls_grade', 'แยกเอาชั้น (ม.1/3 → ม.1)'],
@@ -1450,6 +1459,7 @@
         let idx = st.headers.findIndex((h, i) => !used.has(i) && f.re.test(h) && !(f.k === 'first_name' && /สกุล/.test(h)) && !(f.k === 'student_id' && /ประชาชน/.test(h)));
         if (idx >= 0) st.map[f.k].cols = [idx];
         st.map[f.k].part = 'all';
+        st.map[f.k].strip = false;
       });
       autoSplit();
     };
@@ -1468,6 +1478,13 @@
         mp.last_name.cols = [nameCol]; mp.last_name.part = 'name_last';
         st.notes.push(`คอลัมน์ "${st.headers[nameCol]}" มีชื่อและนามสกุลรวมกัน ระบบแยกให้แล้ว (คำสุดท้าย = นามสกุล)`);
       }
+      // คำนำหน้าติดมากับชื่อ
+      const fc = mp.first_name.cols[0];
+      if (fc !== undefined && ratio(fc, (v) => PREFIX_RE.test(v)) >= 0.3) {
+        mp.first_name.strip = true;
+        if (!mp.prefix.cols.length) { mp.prefix.cols = [fc]; mp.prefix.part = 'name_prefix'; }
+        st.notes.push(`คอลัมน์ "${st.headers[fc]}" มีคำนำหน้าติดมากับชื่อ ระบบแยกคำนำหน้าเก็บไว้ต่างหากแล้ว`);
+      }
       // ชั้น/ห้อง
       const isCls = (v) => splitClass(v).room !== '';
       let clsCol = st.headers.findIndex((h) => /ชั้น\s*[/\-]?\s*ห้อง|class.?room/i.test(h));
@@ -1481,12 +1498,14 @@
     };
     const val = (row, mp, k) => {
       let v = mp.cols.map((c) => String(row[c] === undefined ? '' : row[c]).trim()).filter(Boolean).join(mp.sep);
+      if (mp.part === 'name_prefix') v = splitPrefix(v).prefix;
       if (mp.part === 'name_first') v = splitName(v).first;
       if (mp.part === 'name_last') v = splitName(v).last;
       if (mp.part === 'cls_grade') v = splitClass(v).grade;
       if (mp.part === 'cls_room') v = splitClass(v).room;
-      if (mp.strip) v = v.replace(PREFIX_RE, '');
+      if (mp.strip) v = splitPrefix(v).rest;
       v = v.trim();
+      if (k === 'prefix') v = v.replace(/\s+/g, '');
       if (k === 'student_id' && mp.pad && /^\d+$/.test(v)) v = v.padStart(+mp.pad, '0');
       if (k === 'phone') v = normPhone(v);
       return v;
@@ -1503,7 +1522,7 @@
           <div class="field"><label>ชีต</label><select class="input" id="iSheet">${st.wb.SheetNames.map((n) => `<option ${n === st.sheet ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
           <div class="field"><label>หัวตารางอยู่แถวที่</label><input type="number" min="1" class="input" id="iHr" value="${st.headerRow}"></div></div>
         <div class="card" style="box-shadow:none;background:#faf8ff"><h3>จับคู่คอลัมน์ Excel → ฐานข้อมูลระบบ</h3>
-          <p class="small" style="margin-top:-4px">กด "+ คอลัมน์" เพื่อรวมหลายคอลัมน์เป็นช่องเดียว (เช่น คำนำหน้า + ชื่อ) · ถ้าคอลัมน์เดียวมีหลายข้อมูลรวมกัน (เช่น ชื่อ-สกุล, ชั้น/ห้อง) เลือกคอลัมน์เดียวกันให้ทั้งสองช่อง แล้วเลือก "แยกข้อความ"</p>
+          <p class="small" style="margin-top:-4px">กด "+ คอลัมน์" เพื่อรวมหลายคอลัมน์เป็นช่องเดียว (เช่น คำนำหน้า + ชื่อ) · ถ้าคอลัมน์เดียวมีหลายข้อมูลรวมกัน (เช่น คำนำหน้า+ชื่อ-สกุล, ชั้น/ห้อง) เลือกคอลัมน์เดียวกันให้ทั้งสองช่อง แล้วเลือก "แยกข้อความ"</p>
           ${st.notes.map((n) => `<div class="demo-banner" style="background:var(--mint);color:#1f6e57;margin-bottom:8px">${ic('check').replace('<svg', '<svg style="width:16px;vertical-align:-3px"')} ${esc(n)}</div>`).join('')}
           ${SYS_FIELDS.map((f) => { const mp = st.map[f.k]; return `<div class="map-row"><div class="sys">${f.label}${f.req ? ' <span style="color:var(--pink-d)">*</span>' : ''}${f.hint ? `<small>${f.hint}</small>` : ''}</div><div>
             <div class="chips">${mp.cols.map((c, j) => `<span class="chip">${esc(colLetter(c))} · ${esc(st.headers[c])}<button data-rmc="${f.k}:${j}" title="เอาออก">×</button></span>`).join('')}
