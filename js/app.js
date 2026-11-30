@@ -999,7 +999,8 @@
         row.student = s;
         stuIn.value = `${s.student_id} ${s.name}`;
         const dup = rows.filter((r) => r !== row && r.student && r.student.student_id === s.student_id).length;
-        picked.innerHTML = `<span class="stu-picked">${ic('check').replace('<svg', '<svg style="width:14px"')} ชั้น ${esc(classOf(s) || '-')}</span>${dup ? ' <span class="stu-picked err">ซ้ำกับแถวอื่น</span>' : ''}`;
+        const noParent = !(S.parentsByStudent[s.student_id] || []).length;
+        picked.innerHTML = `<span class="stu-picked">${ic('check').replace('<svg', '<svg style="width:14px"')} ชั้น ${esc(classOf(s) || '-')}</span>${dup ? ' <span class="stu-picked err">ซ้ำกับแถวอื่น</span>' : ''}${noParent ? '<div class="small" style="margin-top:3px">ยังไม่มีผู้ปกครองในระบบ · ชื่อที่พิมพ์จะถูกบันทึกไว้ใช้ครั้งต่อไป</div>' : ''}`;
         updateSum();
         if (fromParent) return;
         const ps = S.parentsByStudent[s.student_id] || [];
@@ -1094,6 +1095,9 @@
         try {
           const res = await api('saveIncome', { date, student_id: r.student.student_id, parent_name: r.parent, item: r.item, amount: Number(r.amount), method: r.method, note: r.note, images: r.images });
           done.push(res);
+          // ระบบบันทึกชื่อผู้ปกครองให้แล้ว → ใช้ได้ทันทีในแถวถัดไป
+          const pn = String(r.parent || '').trim();
+          if (pn && !(S.parentsByStudent[res.student_id] || []).length) S.parentsByStudent[res.student_id] = [pn];
           rows.splice(rows.indexOf(r), 1);
           const tr = $(`tr[data-key="${r.key}"]`, body); tr && tr.remove();
         } catch (e) { failed = { row: r, error: e.message }; break; }
@@ -1844,9 +1848,9 @@
       const q = $('#qP').value.trim().toLowerCase();
       const list = all.filter((p) => !q || [p.first_name, p.last_name, p.phone, p.student_ids].join(' ').toLowerCase().includes(q));
       $('#pList').innerHTML = `<p class="small">ทั้งหมด ${all.length} คน</p>` + (list.length ? `<div class="table-wrap"><table class="tbl responsive compact-m"><thead><tr><th>ชื่อ - นามสกุล</th><th>เบอร์โทร</th><th>นักเรียนในความดูแล</th><th>ลงทะเบียน</th><th></th></tr></thead><tbody>
-        ${list.map((p) => `<tr><td data-label="ชื่อ"><b>${esc(p.first_name)} ${esc(p.last_name)}</b>
-            <div class="m-only small">${esc(fmtPhone(p.phone))} · ${String(p.student_ids).split(',').filter(Boolean).map((id) => `${esc(id)} ${esc(((sMap[id] || {}).name || '').replace(/^(เด็กชาย|เด็กหญิง|ด\.ช\.|ด\.ญ\.|นางสาว|นาย|นาง)/, ''))}`).join(', ')}</div></td>
-          <td data-label="เบอร์" class="d-only">${esc(fmtPhone(p.phone))}</td>
+        ${list.map((p) => `<tr><td data-label="ชื่อ"><b>${esc(p.first_name)} ${esc(p.last_name)}</b>${p.phone ? '' : ' <span class="pill gray" title="บันทึกจากหน้ารายรับ ยังเข้าระบบไม่ได้จนกว่าผู้ปกครองจะลงทะเบียนเอง">ยังไม่ลงทะเบียน</span>'}
+            <div class="m-only small">${p.phone ? esc(fmtPhone(p.phone)) : 'ยังไม่มีเบอร์'} · ${String(p.student_ids).split(',').filter(Boolean).map((id) => `${esc(id)} ${esc(((sMap[id] || {}).name || '').replace(/^(เด็กชาย|เด็กหญิง|ด\.ช\.|ด\.ญ\.|นางสาว|นาย|นาง)/, ''))}`).join(', ')}</div></td>
+          <td data-label="เบอร์" class="d-only">${p.phone ? esc(fmtPhone(p.phone)) : '<span class="small">— (บันทึกจากหน้ารายรับ)</span>'}</td>
           <td data-label="นักเรียน" class="d-only">${String(p.student_ids).split(',').filter(Boolean).map((id) => `<span class="pill sky" style="margin:2px">${esc(id)} ${esc((sMap[id] || {}).name || '')}</span>`).join('')}</td>
           <td data-label="ลงทะเบียน" class="d-only">${thDate(p.created_at, true)}</td>
           <td class="acts"><button class="btn icon sm danger-soft" data-dp="${esc(p.parent_id)}" title="ลบ">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>` : emptyHTML('ยังไม่มีผู้ปกครองลงทะเบียน', 'parent'));
