@@ -189,6 +189,7 @@
       if (closed) return; closed = true;
       OPEN_MODALS.splice(OPEN_MODALS.indexOf(entry), 1);
       bg.remove(); hideDD();
+      if (updateFound && !OPEN_MODALS.length && !$('#updateBar')) setTimeout(() => onUpdate(updateFound), 300);
       if (!$('.modal-bg')) document.body.style.overflow = '';
       onClose && onClose();
     };
@@ -434,6 +435,40 @@
     finally { pg && pg.close(); }
   }
 
+  // ================= อัปเดตอัตโนมัติ =================
+  const APP_VERSION = window.APP_VERSION || '';
+  let updateFound = null;
+  async function checkUpdate(manual) {
+    try {
+      const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+      const j = await r.json();
+      if (j.version && APP_VERSION && j.version !== APP_VERSION) { onUpdate(j); return true; }
+      if (manual) toast(`ใช้เวอร์ชันล่าสุดอยู่แล้ว (${APP_VERSION})`, 'ok');
+    } catch (e) { if (manual) toast('ตรวจสอบอัปเดตไม่ได้ ลองใหม่ภายหลัง', 'err'); }
+    return false;
+  }
+  function onUpdate(j) {
+    updateFound = j;
+    // ถ้าไม่ได้เปิดหน้าต่างกรอกข้อมูลค้างอยู่ → อัปเดตทันที
+    if (!OPEN_MODALS.length) {
+      toast(`มีเวอร์ชันใหม่ ${j.version} กำลังอัปเดต...`, 'ok');
+      setTimeout(() => location.reload(), 1200);
+      return;
+    }
+    // กำลังกรอกข้อมูลอยู่ → แจ้งเตือนให้กดเองเมื่อพร้อม (ข้อมูลที่กรอกจะได้ไม่หาย)
+    if ($('#updateBar')) return;
+    const bar = document.createElement('div');
+    bar.id = 'updateBar'; bar.className = 'update-bar';
+    bar.innerHTML = `${ic('refresh')}<span>มีเวอร์ชันใหม่ ${esc(j.version)}${j.notes ? ' · ' + esc(j.notes) : ''}<br><small>บันทึกงานที่ทำอยู่ให้เสร็จก่อน แล้วกดอัปเดต</small></span><button class="btn sm mint">อัปเดตเลย</button><button class="btn icon sm ghost" aria-label="ปิด">${ic('x')}</button>`;
+    $('.btn.mint', bar).onclick = () => location.reload();
+    $('.btn.ghost', bar).onclick = () => bar.remove();
+    document.body.appendChild(bar);
+  }
+  // ตรวจทุก 5 นาที และทุกครั้งที่กลับมาเปิดแอป/สลับกลับมาที่แท็บ
+  setInterval(() => checkUpdate(), 5 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
+  window.addEventListener('pageshow', (e) => { if (e.persisted) checkUpdate(); });
+
   // ================= Boot =================
   async function boot() {
     try { const info = await api('publicInfo'); S.settings = info.settings || {}; }
@@ -596,7 +631,8 @@
       <aside class="sidebar">
         <div class="brand"><img src="${esc(logo())}" alt=""><div><b>${esc(s.camp_name || 'ค่ายปรับพฤติกรรม')}</b><small>${esc(s.school_name || '')}</small></div></div>
         <nav class="nav">${navItems().map((it) => (typeof it === 'string' ? `<div class="sep">${it}</div>` : `<a href="#/${it[0]}" data-page="${it[0]}">${ic(it[1])}<span>${it[2]}</span></a>`)).join('')}</nav>
-        <div class="user-box">
+        <div class="small" style="text-align:center;margin-top:auto;padding:6px">เวอร์ชัน ${esc(APP_VERSION || '-')}</div>
+        <div class="user-box" style="margin-top:0">
           <div class="avatar">${esc((u.name || '?').trim().charAt(0))}</div>
           <div class="meta"><b>${esc(u.name)}</b>${roleLabel()}</div>
           <button class="btn icon ghost" id="btnLogout" title="ออกจากระบบ">${ic('logout')}</button>
@@ -1646,6 +1682,7 @@
             <div class="field"><label>ยืนยันรหัสผ่าน</label><input class="input" type="password" id="tP2" autocomplete="new-password"></div></div>
           <button class="btn pink" id="tAcc">${ic('key')} เปลี่ยนข้อมูลเข้าระบบ</button></div>
         <div class="card"><h3>ตัวอย่างหัวใบเสร็จ</h3><div class="receipt-view"><div class="receipt-scale" id="tPrev"></div></div></div>
+        <div class="card"><h3>เวอร์ชันแอป</h3><p>เวอร์ชันที่ใช้อยู่: <b>${esc(APP_VERSION || '-')}</b></p><p class="small">แอปตรวจหาเวอร์ชันใหม่จากไฟล์ version.json ทุก 5 นาที และทุกครั้งที่เปิดแอป แล้วอัปเดตให้อัตโนมัติ</p><button class="btn sm soft" id="tUpd">${ic('refresh')} ตรวจสอบอัปเดตตอนนี้</button></div>
         <div class="card"><h3>การเชื่อมต่อ</h3><p class="small" style="word-break:break-all">${DEMO ? '<span class="pill peach">โหมดทดลอง</span> ยังไม่ได้ใส่ API_URL ใน js/config.js' : `<span class="pill mint">เชื่อมต่อแล้ว</span> ${esc(API_URL)}`}</p></div>
       </div></div>`);
     const preview = () => {
@@ -1674,6 +1711,7 @@
         logoData = d; $('#tLogo').src = d; preview();
       } catch (err) { toast(err.message, 'err'); }
     };
+    $('#tUpd').onclick = (e) => quiet(busy(e.currentTarget, () => checkUpdate(true)));
     $('#tLogoR').onclick = () => { logoData = ''; $('#tLogo').src = DEFAULT_LOGO; preview(); };
     $('#tSave').onclick = (e) => quiet(busy(e.currentTarget, async () => {
       await api('saveSettings', { school_name: $('#tSchool').value.trim(), camp_name: $('#tCamp').value.trim(), group_name: $('#tGroup').value.trim(), address: $('#tAddr').value.trim() });
