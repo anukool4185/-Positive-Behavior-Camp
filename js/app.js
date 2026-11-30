@@ -483,7 +483,7 @@
   }
 
   /** กรอบครอบรูปแบบลากได้: ลากในกรอบ = เลื่อน · ลากมุม = ย่อ/ขยาย · ลากนอกกรอบ = วาดกรอบใหม่ */
-  function cropEditor(holder, img, rect) {
+  function cropEditor(holder, img, rect, onChange) {
     const cv = document.createElement('canvas'); cv.className = 'crop-cv';
     holder.innerHTML = ''; holder.appendChild(cv);
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -529,7 +529,11 @@
       if (mode === 'br') { r.w = r0.w + dx; r.h = r0.h + dy; }
       clamp(); draw();
     });
-    ['pointerup', 'pointercancel'].forEach((ev) => cv.addEventListener(ev, () => (mode = null)));
+    ['pointerup', 'pointercancel'].forEach((ev) => cv.addEventListener(ev, () => {
+      if (!mode) return;
+      mode = null;
+      onChange && onChange(Object.assign({}, r)); // ปล่อยนิ้ว → ใช้กรอบใหม่ทันที
+    }));
     clamp(); draw();
     return { get: () => Object.assign({}, r) };
   }
@@ -551,9 +555,9 @@
             <div class="map-opts" id="sgAdj" style="display:none">ความเข้มของเส้น <input type="range" min="0.5" max="2" step="0.1" value="1" id="sgStr" style="width:140px">
               <button class="btn sm soft" id="sgCropBtn">${ic('crop')} ครอบเอง</button><button class="btn sm ghost" id="sgRe">${ic('camera')} เลือกรูปใหม่</button></div>
             <div id="sgCrop" style="display:none;margin-top:10px">
-              <p class="small" style="margin:0 0 6px">ลากในกรอบเพื่อเลื่อน · ลากมุมสีม่วงเพื่อย่อ/ขยาย · ลากนอกกรอบเพื่อวาดกรอบใหม่</p>
+              <p class="small" style="margin:0 0 6px">ลากในกรอบเพื่อเลื่อน · ลากมุมสีม่วงเพื่อย่อ/ขยาย · ลากนอกกรอบเพื่อวาดกรอบใหม่ · ปล่อยนิ้วแล้วภาพตัวอย่างด้านบนจะเปลี่ยนตามทันที</p>
               <div class="crop-holder" id="sgCropBox"></div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn sm mint" id="sgCropOk">${ic('check')} ใช้กรอบนี้</button><button class="btn sm ghost" id="sgCropAuto">${ic('refresh')} กลับไปครอบอัตโนมัติ</button></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn sm mint" id="sgCropOk">${ic('check')} เสร็จ (ซ่อนกรอบ)</button><button class="btn sm ghost" id="sgCropAuto">${ic('refresh')} กลับไปครอบอัตโนมัติ</button></div>
             </div>
           </div>`,
         footer: `<button class="btn ghost" data-c>ยกเลิก</button><button class="btn mint" data-ok>${ic('check')} ใช้ลายเซ็นนี้</button>`,
@@ -591,18 +595,20 @@
       };
       const pick = async (f) => {
         if (!f) return;
-        try { img = await loadImageFile(f); manual = null; autoRect = null; $('#sgCrop', m.el).style.display = 'none'; showPreview(); }
+        try { img = await loadImageFile(f); manual = null; autoRect = null; crop = null; $('#sgCrop', m.el).style.display = 'none'; showPreview(); }
         catch (e) { toast(e.message, 'err'); }
       };
       $('#sgCropBtn', m.el).onclick = () => {
         $('#sgCrop', m.el).style.display = '';
         // เริ่มจากกรอบที่ระบบครอบให้ (ขยายออกนิดหน่อย) แล้วให้ผู้ใช้ปรับต่อ
         const a = manual || (autoRect ? { x: autoRect.x - 0.03, y: autoRect.y - 0.03, w: autoRect.w + 0.06, h: autoRect.h + 0.06 } : null);
-        crop = cropEditor($('#sgCropBox', m.el), img, a);
+        // เปิดกรอบครอบเอง = ใช้กรอบนี้ทันที และทุกครั้งที่ลากเสร็จ ภาพตัวอย่างเปลี่ยนตาม
+        crop = cropEditor($('#sgCropBox', m.el), img, a, (r) => { manual = r; showPreview(); });
+        manual = crop.get(); showPreview();
         $('#sgCropBox', m.el).scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       };
-      $('#sgCropOk', m.el).onclick = () => { manual = crop.get(); $('#sgCrop', m.el).style.display = 'none'; showPreview(); };
-      $('#sgCropAuto', m.el).onclick = () => { manual = null; $('#sgCrop', m.el).style.display = 'none'; showPreview(); };
+      $('#sgCropOk', m.el).onclick = () => { manual = crop.get(); $('#sgCrop', m.el).style.display = 'none'; showPreview(); $('#sgPrev', m.el).scrollIntoView({ block: 'nearest', behavior: 'smooth' }); };
+      $('#sgCropAuto', m.el).onclick = () => { manual = null; crop = null; $('#sgCrop', m.el).style.display = 'none'; showPreview(); };
       $('#sgCamF', m.el).onchange = (e) => { pick(e.target.files[0]); e.target.value = ''; };
       $('#sgFileF', m.el).onchange = (e) => { pick(e.target.files[0]); e.target.value = ''; };
       $('#sgStr', m.el).oninput = (e) => { strength = +e.target.value; showPreview(); };
@@ -617,6 +623,8 @@
       }));
       $('[data-c]', m.el).onclick = () => m.close();
       $('[data-ok]', m.el).onclick = () => {
+        // กรอบครอบเองยังเปิดอยู่ → ใช้กรอบล่าสุดเสมอ
+        if (mode !== 'draw' && crop && $('#sgCrop', m.el).style.display !== 'none') { manual = crop.get(); showPreview(); }
         const out = mode === 'draw' ? (inked ? trimDrawn(cv) : null) : result;
         if (!out) { toast(mode === 'draw' ? 'กรุณาเซ็นชื่อก่อน' : 'ยังไม่มีลายเซ็นจากรูป', 'err'); return; }
         done = true; m.close(); resolve(out);
