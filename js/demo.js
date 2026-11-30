@@ -1,6 +1,6 @@
 /* โหมดทดลอง: จำลองการทำงานของ Apps Script ในเบราว์เซอร์ (ข้อมูลเก็บใน localStorage ของเครื่องนี้) */
 (function () {
-  const KEY = 'ca_demo_db_v2';
+  const KEY = 'ca_demo_db_v3';
   const IMG = {}; // รูปเก็บในหน่วยความจำเท่านั้น
   const pad = (n, l) => String(n).padStart(l, '0');
   const now = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1, 2)}-${pad(d.getDate(), 2)} ${pad(d.getHours(), 2)}:${pad(d.getMinutes(), 2)}:${pad(d.getSeconds(), 2)}`; };
@@ -47,6 +47,7 @@
       income: inc, expense: exp,
       categories: ['ค่าอาหาร', 'ค่าเดินทาง', 'วัสดุอุปกรณ์', 'ค่าวิทยากร', 'ค่าสถานที่'],
       sessions: {},
+      assistants: [{ username: 'teacher1', password: '1234', name: 'ครูสมศรี ใจดี', position: 'ครูที่ปรึกษา', phone: '0822222222', can_edit_income: true, can_edit_expense: false, active: true, created_at: now() }],
     };
   }
   let db;
@@ -83,7 +84,13 @@
       err('รหัสผ่าน (เบอร์โทร) ไม่ถูกต้อง');
     },
     confirmStudentPhone: (d) => { const s = findSt(d.student_id); if (!s) err('ไม่พบรหัสนักเรียน'); if (s.phone) err('รหัสนักเรียนนี้ตั้งเบอร์โทรไว้แล้ว'); s.phone = normPhone(d.phone); s.phone_set_at = now(); return stSess(s); },
-    adminLogin: (d) => { if (d.username !== db.settings.admin_user || d.password !== db.settings.admin_pass) err('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง'); return newSess({ type: 'admin', id: 'admin', name: 'ผู้ดูแลระบบ', role: 'admin', studentIds: [] }); },
+    adminLogin: (d) => {
+      if (d.username !== db.settings.admin_user || d.password !== db.settings.admin_pass) {
+        const a = (db.assistants || []).find((x) => x.username.toLowerCase() === String(d.username).toLowerCase());
+        if (a && a.active && a.password === d.password) return newSess({ type: 'assistant', id: a.username, name: a.name, role: 'assistant', studentIds: [], perms: { editIncome: a.can_edit_income, editExpense: a.can_edit_expense } });
+        err('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
+      }
+      return newSess({ type: 'admin', id: 'admin', name: 'ผู้ดูแลระบบ', role: 'admin', studentIds: [] }); },
     lookupStudent: (d) => { const s = findSt(d.student_id); if (!s) err('ไม่พบรหัสนักเรียนนี้ในระบบ'); return pub(s); },
     registerParent: (d) => {
       const s = findSt(d.student_id); if (!s) err('ไม่พบรหัสนักเรียนนี้ในระบบ');
@@ -185,6 +192,29 @@
     uploadLogo: (d) => { db.settings.logo_data = d.image || ''; return pubSettings(); },
   };
   const PUBLIC = ['publicInfo', 'login', 'confirmStudentPhone', 'adminLogin', 'lookupStudent', 'registerParent'];
+  const pub_a = (a) => ({ username: a.username, name: a.name, position: a.position, phone: a.phone, can_edit_income: !!a.can_edit_income, can_edit_expense: !!a.can_edit_expense, active: !!a.active, created_at: a.created_at });
+  R.listAssistants = () => db.assistants.map(pub_a);
+  R.saveAssistant = (d) => {
+    const ex = db.assistants.find((a) => a.username === (d.original || d.username));
+    if (!/^[A-Za-z0-9._-]{3,30}$/.test(d.username || '')) err('ชื่อผู้ใช้ต้องเป็นภาษาอังกฤษ/ตัวเลข 3-30 ตัว');
+    if (db.assistants.find((a) => a.username.toLowerCase() === d.username.toLowerCase() && a !== ex)) err('ชื่อผู้ใช้นี้มีอยู่แล้ว');
+    if (ex) {
+      ex.username = d.username;
+      ['name', 'position', 'phone', 'can_edit_income', 'can_edit_expense', 'active'].forEach((k) => d[k] !== undefined && (ex[k] = d[k]));
+      if (d.password) ex.password = d.password;
+      return pub_a(ex);
+    }
+    if (!d.password || d.password.length < 4) err('กรุณาตั้งรหัสผ่านอย่างน้อย 4 ตัว');
+    const o = { username: d.username, password: d.password, name: d.name, position: d.position || '', phone: d.phone || '', can_edit_income: !!d.can_edit_income, can_edit_expense: !!d.can_edit_expense, active: true, created_at: now() };
+    db.assistants.push(o); return pub_a(o);
+  };
+  R.deleteAssistant = (d) => { db.assistants = db.assistants.filter((a) => a.username !== d.username); return true; };
+  R.changeMyPassword = (d, sess) => {
+    const a = db.assistants.find((x) => x.username === sess.id);
+    if (!a || a.password !== d.old_password) err('รหัสผ่านเดิมไม่ถูกต้อง');
+    a.password = d.new_password; return true;
+  };
+  const EDIT = { updateIncome: 'income', cancelIncome: 'income', updateExpense: 'expense', cancelExpense: 'expense' };
   const STAFF = ['saveIncome', 'updateIncome', 'cancelIncome', 'saveExpense', 'updateExpense', 'cancelExpense', 'addImages', 'deleteImage', 'replaceImage', 'receiptsBatch'];
   R.cancelIncome = (d, s) => cancel('income', d, s);
   R.cancelExpense = (d, s) => cancel('expense', d, s);
@@ -201,10 +231,18 @@
       let sess = null;
       if (!PUBLIC.includes(action)) {
         sess = db.sessions[token]; if (!sess) err('SESSION_EXPIRED');
+        if (sess.type === 'assistant') {
+          const a = db.assistants.find((x) => x.username === sess.id);
+          if (!a || !a.active) { delete db.sessions[token]; save(); err('SESSION_EXPIRED'); }
+          sess.name = a.name; sess.perms = { editIncome: !!a.can_edit_income, editExpense: !!a.can_edit_expense };
+        }
         if (sess.type === 'student') { const s = findSt(sess.id); sess.role = s && s.role === 'staff' ? 'staff' : 'viewer'; }
         if (sess.type === 'parent') { const p = db.parents.find((x) => x.parent_id === sess.id); if (p) sess.studentIds = ids(p.student_ids); }
         if (STAFF.includes(action) && sess.role === 'viewer') err('ไม่มีสิทธิ์จัดการรายการนี้');
-        if (!STAFF.includes(action) && /^(listStudents|saveStudent|deleteStudent|importStudents|setRole|resetPhone|listParents|deleteParent|saveCategory|deleteCategory|saveSettings|uploadLogo)$/.test(action) && sess.role !== 'admin') err('เฉพาะผู้ดูแลระบบ');
+        const editType = EDIT[action] || (/^(addImages|deleteImage|replaceImage)$/.test(action) ? (data.type === 'expense' ? 'expense' : 'income') : '');
+        if (editType && sess.role === 'assistant' && !sess.perms[editType === 'expense' ? 'editExpense' : 'editIncome']) err('ยังไม่ได้รับสิทธิ์แก้ไข' + (editType === 'expense' ? 'รายจ่าย' : 'รายรับ') + ' (ติดต่อแอดมิน)');
+        if (/^(listStudents|saveStudent|deleteStudent|importStudents|resetPhone|listParents|deleteParent)$/.test(action) && !(sess.role === 'admin' || sess.role === 'assistant')) err('เฉพาะแอดมินหรือผู้ช่วยแอดมิน');
+        if (/^(setRole|saveCategory|deleteCategory|saveSettings|uploadLogo|listAssistants|saveAssistant|deleteAssistant)$/.test(action) && sess.role !== 'admin') err('เฉพาะผู้ดูแลระบบ');
       }
       const out = fn(clone(data || {}), sess, token);
       save();
