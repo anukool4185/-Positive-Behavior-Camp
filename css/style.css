@@ -435,3 +435,17 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size
 .receipt.compact { font-size: 10pt; }
 .receipt.compact td, .receipt.compact th { padding: 1mm 2mm; }
 .receipt.compact .r-sign .line { margin-top: 7mm; }
+/* รายชื่อจำนวนมากบนมือถือ: แถวละ 2 บรรทัด */
+.m-only { display: none; }
+@media (max-width: 860px) {
+  .tbl.compact-m tr { display: grid !important; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 0 6px; padding: 7px 10px !important; margin-bottom: 6px !important; border-radius: 12px !important; }
+  .tbl.compact-m td { display: block !important; padding: 0 !important; text-align: left !important; border: 0 !important; margin: 0 !important; min-width: 0; }
+  .tbl.compact-m td::before { display: none !important; }
+  .tbl.compact-m .d-only { display: none !important; }
+  .tbl.compact-m .m-only { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+  .tbl.compact-m td b { font-size: 14.5px; }
+  .tbl.compact-m td.acts { display: flex !important; gap: 3px; }
+  .tbl.compact-m td.acts .btn { margin: 0; }
+  .tbl.compact-m .btn.icon.sm { width: 32px; height: 32px; min-height: 32px; border-radius: 10px; }
+  .tbl.compact-m .switch { transform: scale(.85); }
+}
