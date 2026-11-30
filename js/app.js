@@ -27,8 +27,16 @@
   const sum = (arr, k = 'amount') => arr.reduce((a, b) => a + (Number(b[k]) || 0), 0);
   const active = (r) => r.status !== 'cancelled';
   const curBE = () => new Date().getFullYear() + 543;
-  const isStaff = () => S.user && (S.user.role === 'staff' || S.user.role === 'admin');
+  const isStaff = () => S.user && ['staff', 'assistant', 'admin'].indexOf(S.user.role) >= 0;
   const isAdmin = () => S.user && S.user.role === 'admin';
+  const canManage = () => S.user && (S.user.role === 'admin' || S.user.role === 'assistant');
+  /** สิทธิ์แก้ไข/ยกเลิก/จัดการรูป — ผู้ช่วยแอดมินต้องได้รับอนุญาตจากแอดมินแยกรายรับ/รายจ่าย */
+  const canEdit = (type) => {
+    if (!S.user) return false;
+    if (S.user.role === 'admin' || S.user.role === 'staff') return true;
+    if (S.user.role === 'assistant') return !!(S.user.perms && S.user.perms[type === 'expense' ? 'editExpense' : 'editIncome']);
+    return false;
+  };
   const logo = () => S.settings.logo_data || DEFAULT_LOGO;
   const TH_M = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
   const TH_MS = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
@@ -506,12 +514,12 @@
       </div>
       ${DEMO ? `<div class="demo-banner"><b>โหมดทดลอง</b> (ยังไม่ได้ใส่ API_URL) ข้อมูลเก็บในเครื่องนี้เท่านั้น<br>
         แอดมิน: <b>admin / admin123</b><br>ผู้บันทึก: <b>10001 / 0812345678</b> · นักเรียน: <b>10002 / 0898765432</b><br>
-        ผู้ปกครอง: <b>10002 / 0811111111</b> · เข้าครั้งแรก: <b>10003</b> + เบอร์ใดก็ได้</div>` : ''}
+        ผู้ปกครอง: <b>10002 / 0811111111</b> · เข้าครั้งแรก: <b>10003</b> + เบอร์ใดก็ได้<br>ผู้ช่วยแอดมิน: <b>teacher1 / 1234</b> (แก้ไขรายรับได้ รายจ่ายไม่ได้)</div>` : ''}
       ${S.bootError ? `<div class="demo-banner" style="background:var(--pink);color:var(--pink-d)">${esc(S.bootError)}</div>` : ''}
       <div class="tabs">
         <button class="tab ${tab === 'login' ? 'active' : ''}" data-tab="login">นักเรียน / ผู้ปกครอง</button>
         <button class="tab ${tab === 'register' ? 'active' : ''}" data-tab="register">ลงทะเบียนผู้ปกครอง</button>
-        <button class="tab ${tab === 'admin' ? 'active' : ''}" data-tab="admin">แอดมิน</button>
+        <button class="tab ${tab === 'admin' ? 'active' : ''}" data-tab="admin">แอดมิน / ผู้ช่วย</button>
       </div>
       <div id="loginBody"></div>
     </div></div>`;
@@ -583,7 +591,8 @@
       body.innerHTML = `<form id="fAdm">
         <div class="field"><label>ชื่อผู้ใช้</label><input class="input" id="aU" autocomplete="username" required></div>
         <div class="field"><label>รหัสผ่าน</label><input class="input" id="aP" type="password" autocomplete="current-password" required></div>
-        <button class="btn pink block" type="submit">${ic('key')} เข้าสู่ระบบผู้ดูแล</button></form>`;
+        <button class="btn pink block" type="submit">${ic('key')} เข้าสู่ระบบผู้ดูแล</button>
+        <p class="small" style="text-align:center;margin-bottom:0">ผู้ช่วยแอดมินใช้ชื่อผู้ใช้และรหัสผ่านที่แอดมินสร้างให้</p></form>`;
       $('#fAdm').onsubmit = async (e) => {
         e.preventDefault();
         const btn = $('button[type=submit]', e.target);
@@ -613,15 +622,17 @@
   // ================= Shell & routing =================
   function navItems() {
     const u = S.user, items = [['dashboard', 'home', 'ภาพรวม'], ['income', 'in', 'รายรับ'], ['expense', 'ex', 'รายจ่าย']];
-    if (u.type !== 'admin') items.push(['my', 'receipt', u.type === 'parent' ? 'ใบเสร็จบุตรหลาน' : 'ใบเสร็จของฉัน']);
+    if (u.type === 'student' || u.type === 'parent') items.push(['my', 'receipt', u.type === 'parent' ? 'ใบเสร็จบุตรหลาน' : 'ใบเสร็จของฉัน']);
     if (isStaff()) items.push(['reports', 'report', 'รายงาน & ใบเสร็จ']);
-    if (isAdmin()) items.push('ผู้ดูแลระบบ', ['students', 'users', 'ฐานข้อมูลนักเรียน'], ['parents', 'parent', 'ผู้ปกครอง'], ['categories', 'tag', 'หมวดหมู่รายจ่าย'], ['settings', 'settings', 'ตั้งค่าระบบ']);
+    if (canManage()) items.push(isAdmin() ? 'ผู้ดูแลระบบ' : 'จัดการข้อมูล', ['students', 'users', 'ฐานข้อมูลนักเรียน'], ['parents', 'parent', 'ผู้ปกครอง']);
+    if (isAdmin()) items.push(['assistants', 'key', 'ผู้ช่วยแอดมิน'], ['categories', 'tag', 'หมวดหมู่รายจ่าย'], ['settings', 'settings', 'ตั้งค่าระบบ']);
     return items;
   }
   function roleLabel() {
     const u = S.user;
     if (u.role === 'admin') return '<span class="role-badge admin">ผู้ดูแลระบบ</span>';
     if (u.role === 'staff') return '<span class="role-badge staff">ผู้บันทึก</span>';
+    if (u.role === 'assistant') return '<span class="role-badge staff">ผู้ช่วยแอดมิน</span>';
     return `<span class="role-badge">${u.type === 'parent' ? 'ผู้ปกครอง' : 'นักเรียน'} · ดูอย่างเดียว</span>`;
   }
 
@@ -635,6 +646,7 @@
         <div class="user-box" style="margin-top:0">
           <div class="avatar">${esc((u.name || '?').trim().charAt(0))}</div>
           <div class="meta"><b>${esc(u.name)}</b>${roleLabel()}</div>
+          ${u.type === 'assistant' ? `<button class="btn icon ghost" id="btnPw" title="เปลี่ยนรหัสผ่าน">${ic('key')}</button>` : ''}
           <button class="btn icon ghost" id="btnLogout" title="ออกจากระบบ">${ic('logout')}</button>
         </div>
       </aside>
@@ -644,6 +656,7 @@
         <main class="main" id="main"></main>
       </div></div>`;
     $('#btnLogout').onclick = doLogout;
+    if ($('#btnPw')) $('#btnPw').onclick = changeMyPassword;
     $('#btnMenu').onclick = () => $('#shell').classList.add('nav-open');
     $('#scrim').onclick = () => $('#shell').classList.remove('nav-open');
     $$('.nav a').forEach((a) => (a.onclick = () => $('#shell').classList.remove('nav-open')));
@@ -775,7 +788,7 @@
           <td data-label="จำนวนเงิน" class="num amt-in">${money(r.amount)}</td>
           <td data-label="รูป"><span class="pill ${r.image_count ? 'mint' : 'gray'}">${ic('image', '').replace('<svg', '<svg style="width:13px;height:13px;vertical-align:-2px"')} ${r.image_count || 0}</span></td>
           <td class="acts">${canView ? `<button class="btn sm soft" data-view="${esc(r.receipt_no)}">${ic('receipt')} ใบเสร็จ</button>` : ''}
-            ${staff ? (active(r) ? `<button class="btn icon sm ghost" data-edit="${esc(r.receipt_no)}" title="แก้ไข">${ic('edit')}</button><button class="btn icon sm danger-soft" data-cancel="${esc(r.receipt_no)}" title="ยกเลิกใบเสร็จ">${ic('ban')}</button>` : `<button class="btn icon sm ghost" data-restore="${esc(r.receipt_no)}" title="คืนสถานะ">${ic('undo')}</button>`) : ''}</td></tr>`;
+            ${canEdit('income') ? (active(r) ? `<button class="btn icon sm ghost" data-edit="${esc(r.receipt_no)}" title="แก้ไข">${ic('edit')}</button><button class="btn icon sm danger-soft" data-cancel="${esc(r.receipt_no)}" title="ยกเลิกใบเสร็จ">${ic('ban')}</button>` : `<button class="btn icon sm ghost" data-restore="${esc(r.receipt_no)}" title="คืนสถานะ">${ic('undo')}</button>`) : ''}</td></tr>`;
         }).join('')}
         </tbody><tfoot><tr><td colspan="6" data-label="" style="text-align:right">รวม ${list.filter(active).length} รายการ (ไม่นับที่ยกเลิก)</td><td class="num amt-in" data-label="ยอดรวม">${money(sum(list.filter(active)))}</td><td colspan="2"></td></tr></tfoot></table></div>`
         : emptyHTML('ไม่พบรายการรายรับ', 'in');
@@ -1054,7 +1067,7 @@
           <td data-label="จำนวนเงิน" class="num amt-ex">${money(r.amount)}</td>
           <td data-label="รูป"><span class="pill ${r.image_count ? 'mint' : 'gray'}">${ic('image').replace('<svg', '<svg style="width:13px;height:13px;vertical-align:-2px"')} ${r.image_count || 0}</span></td>
           <td class="acts"><button class="btn sm soft" data-view="${esc(r.receipt_no)}">${ic('receipt')} ใบเสร็จ</button>
-            ${staff ? (active(r) ? `<button class="btn icon sm ghost" data-edit="${esc(r.receipt_no)}" title="แก้ไข">${ic('edit')}</button><button class="btn icon sm danger-soft" data-cancel="${esc(r.receipt_no)}" title="ยกเลิก">${ic('ban')}</button>` : `<button class="btn icon sm ghost" data-restore="${esc(r.receipt_no)}" title="คืนสถานะ">${ic('undo')}</button>`) : ''}</td></tr>`).join('')}
+            ${canEdit('expense') ? (active(r) ? `<button class="btn icon sm ghost" data-edit="${esc(r.receipt_no)}" title="แก้ไข">${ic('edit')}</button><button class="btn icon sm danger-soft" data-cancel="${esc(r.receipt_no)}" title="ยกเลิก">${ic('ban')}</button>` : `<button class="btn icon sm ghost" data-restore="${esc(r.receipt_no)}" title="คืนสถานะ">${ic('undo')}</button>`) : ''}</td></tr>`).join('')}
         </tbody><tfoot><tr><td colspan="5" data-label="" style="text-align:right">รวม ${list.filter(active).length} รายการ (ไม่นับที่ยกเลิก)</td><td class="num amt-ex" data-label="ยอดรวม">${money(sum(list.filter(active)))}</td><td colspan="2"></td></tr></tfoot></table></div>`
         : emptyHTML('ไม่พบรายการรายจ่าย', 'ex');
       $$('[data-view]').forEach((b) => (b.onclick = () => openReceipt('expense', b.dataset.view)));
@@ -1117,7 +1130,7 @@
     let r;
     try { r = await api('getReceipt', { type, receipt_no: no }); }
     catch (e) { m.body.innerHTML = emptyHTML(esc(e.message), 'alert'); return; }
-    const staff = isStaff();
+    const staff = canEdit(type); // จัดการรูปได้เมื่อมีสิทธิ์แก้ไขรายการประเภทนี้
     const draw = () => {
       m.body.innerHTML = `<div class="receipt-layout">
         <div><div class="receipt-view"><div class="receipt-scale">${receiptHTML(type, r)}</div></div></div>
@@ -1370,7 +1383,7 @@
         ${shown.map((s) => `<tr><td data-label="รหัส"><span class="no">${esc(s.student_id)}</span></td><td data-label="ชื่อ">${s.prefix ? `<span class="small">${esc(s.prefix)}</span>` : ''}<b>${esc(s.first_name)} ${esc(s.last_name)}</b></td>
           <td data-label="ชั้น">${esc(s.grade)}</td><td data-label="ห้อง">${esc(s.room)}</td>
           <td data-label="เบอร์โทร">${s.phone ? esc(fmtPhone(s.phone)) : '<span class="pill gray">ยังไม่ตั้ง</span>'}</td>
-          <td data-label="สิทธิ์บันทึก"><label class="switch" title="ให้สิทธิ์บันทึก"><input type="checkbox" data-role="${esc(s.student_id)}" ${s.role === 'staff' ? 'checked' : ''}><span></span></label> <span class="small">${s.role === 'staff' ? 'ผู้บันทึก' : 'ดูอย่างเดียว'}</span></td>
+          <td data-label="สิทธิ์บันทึก">${isAdmin() ? `<label class="switch" title="ให้สิทธิ์บันทึก"><input type="checkbox" data-role="${esc(s.student_id)}" ${s.role === 'staff' ? 'checked' : ''}><span></span></label> ` : ''}<span class="small">${s.role === 'staff' ? 'ผู้บันทึก' : 'ดูอย่างเดียว'}</span></td>
           <td class="acts"><button class="btn icon sm ghost" data-ed="${esc(s.student_id)}" title="แก้ไข">${ic('edit')}</button>${s.phone ? `<button class="btn icon sm ghost" data-rp="${esc(s.student_id)}" title="รีเซ็ตเบอร์ (ให้ตั้งใหม่)">${ic('phone')}</button>` : ''}<button class="btn icon sm danger-soft" data-dl="${esc(s.student_id)}" title="ลบ">${ic('trash')}</button></td></tr>`).join('')}
         </tbody></table></div>${list.length > limit ? `<div style="text-align:center;margin-top:12px"><button class="btn soft" id="sMore">แสดงเพิ่ม</button></div>` : ''}` : emptyHTML('ไม่พบนักเรียน — เริ่มต้นด้วยปุ่ม "นำเข้าจาก Excel"', 'users'));
       const more = $('#sMore'); if (more) more.onclick = () => { limit += 300; draw(); };
@@ -1659,6 +1672,84 @@
     };
     draw();
   };
+
+  // ================= Assistants (admin) =================
+  PAGES.assistants = async function () {
+    setMain(pageHead('ผู้ช่วยแอดมิน', 'key', 'mint', `<button class="btn mint" id="aAdd">${ic('plus')} เพิ่มผู้ช่วยแอดมิน</button>`) +
+      `<div class="card"><p class="small" style="margin-top:0">ผู้ช่วยแอดมิน (เช่น ครู) เข้าระบบที่แท็บ "แอดมิน / ผู้ช่วย" ด้วยชื่อผู้ใช้และรหัสผ่านที่ตั้งไว้ที่นี่<br>
+        <b>ทำได้เสมอ:</b> เพิ่มรายรับ เพิ่มรายจ่าย รายงานและใบเสร็จ จัดการนักเรียนและผู้ปกครอง · <b>ต้องเปิดสิทธิ์:</b> แก้ไข/ยกเลิก/จัดการรูป ของรายรับ และของรายจ่าย (แยกกัน)</p>
+        <div id="aList">${loadingCard()}</div></div>`);
+    $('#aAdd').onclick = () => openAssistantForm();
+    const ok = guard();
+    let all = ok(await api('listAssistants'));
+    const draw = () => {
+      $('#aList').innerHTML = all.length ? `<div class="table-wrap"><table class="tbl responsive"><thead><tr><th>ชื่อ - นามสกุล</th><th>ชื่อผู้ใช้</th><th>ตำแหน่ง</th><th>เบอร์โทร</th><th>แก้ไขรายรับ</th><th>แก้ไขรายจ่าย</th><th>เปิดใช้งาน</th><th></th></tr></thead><tbody>
+        ${all.map((a) => `<tr><td data-label="ชื่อ"><b>${esc(a.name)}</b></td><td data-label="ชื่อผู้ใช้"><span class="no">${esc(a.username)}</span></td><td data-label="ตำแหน่ง">${esc(a.position || '-')}</td><td data-label="เบอร์โทร">${esc(fmtPhone(a.phone) || '-')}</td>
+          <td data-label="แก้ไขรายรับ"><label class="switch"><input type="checkbox" data-p="can_edit_income" data-u="${esc(a.username)}" ${a.can_edit_income ? 'checked' : ''}><span></span></label></td>
+          <td data-label="แก้ไขรายจ่าย"><label class="switch"><input type="checkbox" data-p="can_edit_expense" data-u="${esc(a.username)}" ${a.can_edit_expense ? 'checked' : ''}><span></span></label></td>
+          <td data-label="เปิดใช้งาน"><label class="switch"><input type="checkbox" data-p="active" data-u="${esc(a.username)}" ${a.active ? 'checked' : ''}><span></span></label></td>
+          <td class="acts"><button class="btn icon sm ghost" data-ea="${esc(a.username)}" title="แก้ไข / ตั้งรหัสผ่านใหม่">${ic('edit')}</button><button class="btn icon sm danger-soft" data-da="${esc(a.username)}" title="ลบ">${ic('trash')}</button></td></tr>`).join('')}
+        </tbody></table></div>` : emptyHTML('ยังไม่มีผู้ช่วยแอดมิน', 'key');
+      $$('[data-p]').forEach((c) => (c.onchange = async () => {
+        try {
+          const res = await api('saveAssistant', { original: c.dataset.u, username: c.dataset.u, [c.dataset.p]: c.checked });
+          Object.assign(all.find((a) => a.username === c.dataset.u), res);
+          toast(c.checked ? 'เปิดสิทธิ์แล้ว' : 'ปิดสิทธิ์แล้ว', 'ok');
+        } catch (e) { toast(e.message, 'err'); c.checked = !c.checked; }
+      }));
+      $$('[data-ea]').forEach((b) => (b.onclick = () => openAssistantForm(all.find((a) => a.username === b.dataset.ea))));
+      $$('[data-da]').forEach((b) => (b.onclick = async () => {
+        if (!(await confirmBox({ title: 'ลบผู้ช่วยแอดมิน', html: `<p>ลบบัญชี <b>${esc(b.dataset.da)}</b>?<br><span class="small">ถ้าเขากำลังใช้งานอยู่ จะถูกออกจากระบบทันที · รายการที่เคยบันทึกไว้ยังอยู่ครบ</span></p>`, ok: 'ลบ', icon: 'trash', tone: 'pink' }))) return;
+        try { await api('deleteAssistant', { username: b.dataset.da }); all = all.filter((a) => a.username !== b.dataset.da); toast('ลบแล้ว', 'ok'); draw(); } catch (e) { toast(e.message, 'err'); }
+      }));
+    };
+    draw();
+  };
+
+  function openAssistantForm(a) {
+    const edit = !!a;
+    a = a || { username: '', name: '', position: '', phone: '', can_edit_income: false, can_edit_expense: false };
+    const m = modal({
+      title: edit ? 'แก้ไขผู้ช่วยแอดมิน' : 'เพิ่มผู้ช่วยแอดมิน',
+      body: `<div class="grid2"><div class="field"><label>ชื่อ - นามสกุล</label><input class="input" id="aN" value="${esc(a.name)}" placeholder="เช่น ครูสมศรี ใจดี"></div>
+          <div class="field"><label>ตำแหน่ง (ไม่บังคับ)</label><input class="input" id="aPo" value="${esc(a.position)}" placeholder="เช่น ครูที่ปรึกษา"></div></div>
+        <div class="grid2"><div class="field"><label>ชื่อผู้ใช้ (ภาษาอังกฤษ/ตัวเลข)</label><input class="input" id="aU2" value="${esc(a.username)}" autocomplete="off" autocapitalize="off" placeholder="เช่น teacher1"></div>
+          <div class="field"><label>เบอร์โทร (ไม่บังคับ)</label><input class="input" id="aPh" inputmode="tel" value="${esc(a.phone)}"></div></div>
+        <div class="field"><label>${edit ? 'ตั้งรหัสผ่านใหม่ (เว้นว่าง = ใช้รหัสเดิม)' : 'รหัสผ่าน'}</label><input class="input" id="aPw" type="text" autocomplete="new-password" placeholder="อย่างน้อย 4 ตัว"></div>
+        <div class="field"><label>สิทธิ์เพิ่มเติม</label>
+          <label style="display:flex;gap:10px;align-items:center;margin:4px 0"><span class="switch"><input type="checkbox" id="aEi" ${a.can_edit_income ? 'checked' : ''}><span></span></span> แก้ไข / ยกเลิก / จัดการรูป ของรายรับ</label>
+          <label style="display:flex;gap:10px;align-items:center;margin:4px 0"><span class="switch"><input type="checkbox" id="aEe" ${a.can_edit_expense ? 'checked' : ''}><span></span></span> แก้ไข / ยกเลิก / จัดการรูป ของรายจ่าย</label></div>`,
+      footer: `<button class="btn ghost" data-c>ยกเลิก</button><button class="btn mint" data-s>${ic('check')} บันทึก</button>`,
+    });
+    $('[data-c]', m.el).onclick = m.close;
+    $('[data-s]', m.el).onclick = (e) => quiet(busy(e.currentTarget, async () => {
+      const d = { original: edit ? a.username : '', username: $('#aU2', m.el).value.trim(), name: $('#aN', m.el).value.trim(), position: $('#aPo', m.el).value.trim(), phone: normPhone($('#aPh', m.el).value),
+        password: $('#aPw', m.el).value, can_edit_income: $('#aEi', m.el).checked, can_edit_expense: $('#aEe', m.el).checked };
+      if (!d.name) throw new Error('กรุณากรอกชื่อ-นามสกุล');
+      if (!edit && !d.password) throw new Error('กรุณาตั้งรหัสผ่าน');
+      await api('saveAssistant', d);
+      m.close(); toast('บันทึกแล้ว', 'ok'); route();
+      if (d.password) confirmBox({ title: 'แจ้งข้อมูลเข้าระบบ', icon: 'key', tone: 'mint', ok: 'ตกลง', cancel: 'ปิด', html: `<p>ส่งข้อมูลนี้ให้ผู้ช่วยแอดมิน</p><div class="info">เข้าที่แท็บ: <b>แอดมิน / ผู้ช่วย</b><br>ชื่อผู้ใช้: <b>${esc(d.username)}</b><br>รหัสผ่าน: <b>${esc(d.password)}</b></div>` });
+    }));
+  }
+
+  function changeMyPassword() {
+    const m = modal({
+      title: 'เปลี่ยนรหัสผ่าน',
+      body: `<div class="field"><label>รหัสผ่านเดิม</label><input class="input" type="password" id="cpO" autocomplete="current-password"></div>
+        <div class="field"><label>รหัสผ่านใหม่</label><input class="input" type="password" id="cpN" autocomplete="new-password"></div>
+        <div class="field"><label>ยืนยันรหัสผ่านใหม่</label><input class="input" type="password" id="cpN2" autocomplete="new-password"></div>`,
+      footer: `<button class="btn ghost" data-c>ยกเลิก</button><button class="btn" data-s>${ic('check')} เปลี่ยนรหัสผ่าน</button>`,
+    });
+    $('[data-c]', m.el).onclick = m.close;
+    $('[data-s]', m.el).onclick = (e) => quiet(busy(e.currentTarget, async () => {
+      const n = $('#cpN', m.el).value;
+      if (n.length < 4) throw new Error('รหัสผ่านใหม่อย่างน้อย 4 ตัว');
+      if (n !== $('#cpN2', m.el).value) throw new Error('รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน');
+      await api('changeMyPassword', { old_password: $('#cpO', m.el).value, new_password: n });
+      m.close(); toast('เปลี่ยนรหัสผ่านแล้ว', 'ok');
+    }));
+  }
 
   // ================= Settings (admin) =================
   PAGES.settings = async function () {
