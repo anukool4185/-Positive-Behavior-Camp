@@ -347,12 +347,15 @@
     });
   }
   /**
-   * แยกลายเซ็นออกจากรูปถ่าย/ไฟล์: หาเส้นหมึกที่เข้มกว่าพื้นรอบข้าง (ทนแสงไม่สม่ำเสมอ)
-   * → รวมกลุ่มเส้นที่อยู่ใกล้กันรอบเส้นที่ใหญ่ที่สุด → ตัดกรอบพอดี → พื้นหลังโปร่งใส
-   * strength 0.5–2: มาก = เก็บเส้นจางได้มากขึ้น
+   * แยกลายเซ็นออกจากรูปถ่าย/ไฟล์
+   * 1) หาเส้นหมึกที่เข้มกว่าพื้นรอบข้าง (ทนแสงไม่สม่ำเสมอ/เงาจางๆ)
+   * 2) แยกเป็นกลุ่มเส้น แล้วตัด "สิ่งแวดล้อม" ทิ้ง: ขอบกระดาษ/ขอบโต๊ะ (เส้นยาวเกือบเต็มรูป), เงาและวัตถุทึบ (ปากกา นิ้ว),
+   *    สิ่งที่โดนขอบรูปตัด, ตัวพิมพ์ที่เรียงเป็นแถว, จุดเปื้อนเล็กๆ
+   * 3) อัตโนมัติ: เลือกกลุ่มเส้นรอบเส้นที่ใหญ่ที่สุด · ครอบเอง: ใช้ทุกเส้นที่ผ่านการกรองในกรอบ
+   * 4) ทำพื้นหลังโปร่งใส แล้วตัดภาพให้ชิดลายเซ็นจริง
+   * strength 0.5–2: มาก = เก็บเส้นจางได้มากขึ้น · region = กรอบครอบเอง {x,y,w,h} สัดส่วน 0–1
    */
   function extractSignature(img, strength = 1, region = null) {
-    // region = กรอบที่ผู้ใช้ครอบเอง {x, y, w, h} เป็นสัดส่วน 0–1 ของรูป
     const NW = img.naturalWidth, NH = img.naturalHeight;
     const sx = region ? region.x * NW : 0, sy = region ? region.y * NH : 0, sw = region ? region.w * NW : NW, sh = region ? region.h * NH : NH;
     const k = Math.min(1, 1400 / Math.max(sw, sh));
@@ -376,17 +379,18 @@
     }
     const C = 18 / strength;
     const mask = new Uint8Array(N);
-    const mx = region ? 0 : Math.round(w * 0.015), my = region ? 0 : Math.round(h * 0.015); // ตัดขอบรูปที่มักมีเงา
-    for (let y = my; y < h - my; y++) for (let x = mx; x < w - mx; x++) { const i = y * w + x; if (lum[i] < mean[i] - C && lum[i] < 215) mask[i] = 1; }
-    // หากลุ่มเส้น (connected components)
-    const lab = new Int32Array(N), stack = new Int32Array(N), comps = [];
+    for (let i = 0; i < N; i++) if (lum[i] < mean[i] - C && lum[i] < 215) mask[i] = 1;
+    // กลุ่มเส้น (connected components)
+    const lab = new Int32Array(N), stack = new Int32Array(N), comps = [null];
     for (let i = 0; i < N; i++) {
       if (!mask[i] || lab[i]) continue;
-      const id = comps.length + 1; let sp = 0; stack[sp++] = i; lab[i] = id;
-      const c = { id, x0: w, y0: h, x1: 0, y1: 0, area: 0 };
+      const id = comps.length; let sp = 0; stack[sp++] = i; lab[i] = id;
+      const c = { id, x0: w, y0: h, x1: 0, y1: 0, area: 0, edge: 0 };
       while (sp) {
         const p = stack[--sp], x = p % w, y = (p - x) / w;
-        c.area++; if (x < c.x0) c.x0 = x; if (x > c.x1) c.x1 = x; if (y < c.y0) c.y0 = y; if (y > c.y1) c.y1 = y;
+        c.area++;
+        if (x === 0 || y === 0 || x === w - 1 || y === h - 1 || !mask[p - 1] || !mask[p + 1] || !mask[p - w] || !mask[p + w]) c.edge++;
+        if (x < c.x0) c.x0 = x; if (x > c.x1) c.x1 = x; if (y < c.y0) c.y0 = y; if (y > c.y1) c.y1 = y;
         for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
           const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
           const q = ny * w + nx; if (mask[q] && !lab[q]) { lab[q] = id; stack[sp++] = q; }
@@ -394,47 +398,88 @@
       }
       comps.push(c);
     }
-    const minArea = Math.max(6, N * 0.00002);
-    const cand = comps.filter((c) => c.area >= minArea && (c.x1 - c.x0) < w * 0.92 && (c.y1 - c.y0) < h * 0.85).sort((a, b) => b.area - a.area);
-    if (!cand.length && !region) return null;
-    if (region) { // ครอบเอง: ใช้ทุกเส้นในกรอบ
-      const out = document.createElement('canvas'); out.width = w; out.height = h;
-      const ox = out.getContext('2d'), od = ox.createImageData(w, h);
-      for (let i = 0; i < N; i++) {
-        const a = Math.max(0, Math.min(1, (mean[i] - lum[i] - C * 0.4) / (C * 1.2)));
-        od.data[i * 4] = 22; od.data[i * 4 + 1] = 28; od.data[i * 4 + 2] = 70; od.data[i * 4 + 3] = Math.round(a * 255);
-      }
-      ox.putImageData(od, 0, 0);
-      return { data: fitCanvas(out).toDataURL('image/png'), rect: region };
-    }
-    const sel = Object.assign({}, cand[0]), used = new Set([cand[0].id]);
-    const gap = Math.max(14, Math.max(w, h) * 0.07);
-    for (let changed = true; changed;) {
-      changed = false;
-      for (const c of cand) {
-        if (used.has(c.id)) continue;
-        const dx = Math.max(0, c.x0 - sel.x1, sel.x0 - c.x1), dy = Math.max(0, c.y0 - sel.y1, sel.y0 - c.y1);
-        if (dx <= gap && dy <= gap * 0.7) {
-          used.add(c.id); changed = true;
-          sel.x0 = Math.min(sel.x0, c.x0); sel.y0 = Math.min(sel.y0, c.y0); sel.x1 = Math.max(sel.x1, c.x1); sel.y1 = Math.max(sel.y1, c.y1);
+    const minArea = Math.max(8, N * 0.00003);
+    const bw = (c) => c.x1 - c.x0 + 1, bh = (c) => c.y1 - c.y0 + 1;
+    const density = (c) => c.area / (bw(c) * bh(c));
+    const touches = (c) => c.x0 <= 1 || c.y0 <= 1 || c.x1 >= w - 2 || c.y1 >= h - 2;
+    // ความกว้างเส้นโดยประมาณ = 2 × พื้นที่ ÷ จำนวนจุดขอบ (เส้นลายเซ็นบาง · ปากกา/นิ้ว/เงาหนา)
+    const strokeW = (c) => (2 * c.area) / Math.max(1, c.edge);
+    const isEnv = (c) => {
+      const sW = bw(c) / w, sH = bh(c) / h, big = Math.max(bw(c), bh(c));
+      if (!region && (sW > 0.9 || sH > 0.9)) return true;                       // ขอบกระดาษ/ขอบโต๊ะ
+      if (c.area > 120 && density(c) > 0.42) return true;                       // ก้อนทึบ
+      if (c.area > 80 && strokeW(c) > Math.max(9, big * 0.05)) return true;     // วัตถุหนา เช่น ปากกา นิ้ว เงา
+      if (!region && touches(c)) return true;                                   // ของที่โดนขอบรูปตัด (อยู่นอกกระดาษ)
+      if (region && touches(c) && (sW > 0.97 || sH > 0.97)) return true;        // เส้นตรงยาวพาดทั้งกรอบ
+      return false;
+    };
+    let cand = comps.slice(1).filter((c) => c.area >= minArea && !isEnv(c)).sort((a, b) => b.area - a.area);
+    // ตัวพิมพ์ที่เรียงเป็นแถว: กลุ่มเล็กๆ ขนาดเท่ากันหลายตัวในแนวเดียวกัน
+    const rowsOf = {};
+    cand.forEach((c) => { const key = Math.round((c.y0 + c.y1) / 2 / Math.max(6, bh(c))) + ':' + Math.round(bh(c) / 4); (rowsOf[key] = rowsOf[key] || []).push(c); });
+    const printed = new Set();
+    Object.values(rowsOf).forEach((g) => {
+      if (g.length < 6) return;
+      const hs = g.map(bh), avg = hs.reduce((a, b) => a + b, 0) / hs.length;
+      if (hs.every((v) => Math.abs(v - avg) < avg * 0.35) && g.every((c) => density(c) > 0.3)) g.forEach((c) => printed.add(c.id));
+    });
+    cand = cand.filter((c) => !printed.has(c.id));
+    if (!cand.length) return null;
+    const used = new Set();
+    let sel;
+    if (region) {
+      cand.forEach((c) => { if (c.area >= minArea * 2 || cand.length < 4) used.add(c.id); });
+      if (!used.size) used.add(cand[0].id);
+    } else {
+      used.add(cand[0].id);
+      sel = { x0: cand[0].x0, y0: cand[0].y0, x1: cand[0].x1, y1: cand[0].y1 };
+      const gap = Math.max(14, Math.max(w, h) * 0.06);
+      for (let changed = true; changed;) {
+        changed = false;
+        for (const c of cand) {
+          if (used.has(c.id)) continue;
+          const dx = Math.max(0, c.x0 - sel.x1, sel.x0 - c.x1), dy = Math.max(0, c.y0 - sel.y1, sel.y0 - c.y1);
+          if (dx <= gap && dy <= gap * 0.6) {
+            used.add(c.id); changed = true;
+            sel.x0 = Math.min(sel.x0, c.x0); sel.y0 = Math.min(sel.y0, c.y0); sel.x1 = Math.max(sel.x1, c.x1); sel.y1 = Math.max(sel.y1, c.y1);
+          }
         }
       }
     }
-    const pad = 6;
-    const X0 = Math.max(0, sel.x0 - pad), Y0 = Math.max(0, sel.y0 - pad), X1 = Math.min(w - 1, sel.x1 + pad), Y1 = Math.min(h - 1, sel.y1 + pad);
+    // หน้ากากเฉพาะเส้นที่เลือก (ขยาย 2px ให้ขอบเส้นเนียน)
+    const keep = new Uint8Array(N);
+    let X0 = w, Y0 = h, X1 = -1, Y1 = -1;
+    for (let i = 0; i < N; i++) {
+      if (!lab[i] || !used.has(lab[i])) continue;
+      const x = i % w, y = (i - x) / w;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const nx = x + dx, ny = y + dy; if (nx >= 0 && ny >= 0 && nx < w && ny < h) keep[ny * w + nx] = 1;
+      }
+    }
+    // สร้างภาพพื้นโปร่งใส + หาขอบเขตจริงของหมึก
+    const full = new Uint8ClampedArray(N);
+    for (let i = 0; i < N; i++) {
+      if (!keep[i]) continue;
+      const a = Math.max(0, Math.min(1, (mean[i] - lum[i] - C * 0.35) / (C * 1.1)));
+      if (a < 0.08) continue;
+      full[i] = Math.round(a * 255);
+      if (a > 0.3) { const x = i % w, y = (i - x) / w; if (x < X0) X0 = x; if (x > X1) X1 = x; if (y < Y0) Y0 = y; if (y > Y1) Y1 = y; }
+    }
+    if (X1 < 0) return null;
+    const pad = 4;
+    X0 = Math.max(0, X0 - pad); Y0 = Math.max(0, Y0 - pad); X1 = Math.min(w - 1, X1 + pad); Y1 = Math.min(h - 1, Y1 + pad);
     const ow = X1 - X0 + 1, oh = Y1 - Y0 + 1;
     const out = document.createElement('canvas'); out.width = ow; out.height = oh;
     const ox = out.getContext('2d'), od = ox.createImageData(ow, oh);
     for (let y = 0; y < oh; y++) for (let x = 0; x < ow; x++) {
-      const i = (y + Y0) * w + (x + X0), o = (y * ow + x) * 4;
-      const near = lab[i] && used.has(lab[i]);
-      const diff = mean[i] - lum[i];
-      let a = Math.max(0, Math.min(1, (diff - C * 0.4) / (C * 1.2)));
-      if (!near) a = a * 0.35 > 0.25 ? a * 0.35 : 0; // จุดเล็กๆ ที่ไม่ใช่ลายเซ็น → จางหาย
-      od.data[o] = 22; od.data[o + 1] = 28; od.data[o + 2] = 70; od.data[o + 3] = Math.round(a * 255);
+      const a = full[(y + Y0) * w + (x + X0)], o = (y * ow + x) * 4;
+      od.data[o] = 22; od.data[o + 1] = 28; od.data[o + 2] = 70; od.data[o + 3] = a;
     }
     ox.putImageData(od, 0, 0);
-    return { data: fitCanvas(out).toDataURL('image/png'), rect: { x: X0 / w, y: Y0 / h, w: ow / w, h: oh / h } };
+    // กรอบเทียบกับรูปเต็ม (ใช้เป็นจุดเริ่มของ "ครอบเอง")
+    const rx = (region ? region.x : 0) + (X0 / w) * (region ? region.w : 1), ry = (region ? region.y : 0) + (Y0 / h) * (region ? region.h : 1);
+    const rect = region || { x: rx, y: ry, w: (ow / w), h: (oh / h) };
+    return { data: fitCanvas(out).toDataURL('image/png'), rect };
   }
 
   /** กรอบครอบรูปแบบลากได้: ลากในกรอบ = เลื่อน · ลากมุม = ย่อ/ขยาย · ลากนอกกรอบ = วาดกรอบใหม่ */
