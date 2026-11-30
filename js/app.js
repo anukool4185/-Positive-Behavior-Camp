@@ -1389,9 +1389,34 @@
     { k: 'room', label: 'ห้อง', re: /ห้อง|room/i },
     { k: 'phone', label: 'เบอร์โทร', hint: 'ไม่บังคับ', re: /โทร|เบอร์|phone|tel|mobile/i },
   ];
+  // ===== ตัวช่วยแยกข้อความ =====
+  const PREFIX_RE = /^(เด็กชาย|เด็กหญิง|ด\.\s?ช\.|ด\.\s?ญ\.|นางสาว|น\.\s?ส\.|นาย|นาง|mr\.?|mrs\.?|miss|ms\.?)\s*/i;
+  /** "ด.ช.กิตติ ใจงาม" → { first: "ด.ช.กิตติ", last: "ใจงาม" } (คำสุดท้ายคือนามสกุล) */
+  function splitName(v) {
+    const parts = String(v || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+    if (parts.length < 2) return { first: parts.join(''), last: '' };
+    // คำนำหน้าที่เว้นวรรคแยก เช่น "ด.ช. กิตติ ใจงาม" ให้ติดไปกับชื่อ
+    const last = parts.pop();
+    return { first: parts.join(' '), last };
+  }
+  /** "ม.1/3", "ม. 1-3", "ป.6 ห้อง 2", "1/3", "ม.1.3" → { grade: "ม.1", room: "3" } */
+  function splitClass(v) {
+    v = String(v || '').replace(/\s+/g, ' ').trim();
+    let m = v.match(/^(.*?\d+)\s*(?:\/|-|\\|_|ห้อง|ห\.)\s*(\d+)\s*$/);
+    if (!m) m = v.match(/^((?:ม|ป|อ|ปวช|ปวส)\.?\s?\d)\.(\d+)$/); // ม.1.3
+    return m ? { grade: m[1].replace(/\s+/g, ''), room: m[2] } : { grade: v, room: '' };
+  }
+  const SPLIT_OPTS = [
+    ['all', 'ใช้ทั้งหมด'],
+    ['name_first', 'แยกเอาชื่อ (ตัดนามสกุลออก)'],
+    ['name_last', 'แยกเอานามสกุล (คำสุดท้าย)'],
+    ['cls_grade', 'แยกเอาชั้น (ม.1/3 → ม.1)'],
+    ['cls_room', 'แยกเอาห้อง (ม.1/3 → 3)'],
+  ];
+
   function openImport() {
-    const st = { wb: null, sheet: '', headerRow: 1, headers: [], data: [], map: {}, mode: 'upsert' };
-    SYS_FIELDS.forEach((f) => (st.map[f.k] = { cols: [], sep: ' ', part: 'all', pad: '' }));
+    const st = { wb: null, sheet: '', headerRow: 1, headers: [], data: [], map: {}, mode: 'upsert', notes: [] };
+    SYS_FIELDS.forEach((f) => (st.map[f.k] = { cols: [], sep: ' ', part: 'all', pad: '', strip: false }));
     const m = modal({ title: `${ic('upload').replace('<svg', '<svg style="width:20px;vertical-align:-4px"')} นำเข้านักเรียนจาก Excel`, size: 'xl', body: '', footer: ' ' });
     const step1 = () => {
       m.body.innerHTML = `<label class="dropzone">${ic('file')}<h3 style="margin:8px 0 4px">เลือกไฟล์ Excel หรือ CSV</h3><div class="small">.xlsx · .xls · .csv — คอลัมน์ไม่ต้องตรงกับระบบ จะให้จับคู่ในขั้นถัดไป</div><input type="file" id="impFile" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"></label>`;
@@ -1424,12 +1449,43 @@
         const used = new Set(SYS_FIELDS.filter((x) => x.k !== f.k).flatMap((x) => st.map[x.k].cols));
         let idx = st.headers.findIndex((h, i) => !used.has(i) && f.re.test(h) && !(f.k === 'first_name' && /สกุล/.test(h)) && !(f.k === 'student_id' && /ประชาชน/.test(h)));
         if (idx >= 0) st.map[f.k].cols = [idx];
+        st.map[f.k].part = 'all';
       });
+      autoSplit();
+    };
+    // ตรวจหาคอลัมน์ที่รวม "ชื่อ-สกุล" หรือ "ชั้น/ห้อง" แล้วตั้งค่าแยกให้อัตโนมัติ
+    const autoSplit = () => {
+      st.notes = [];
+      const mp = st.map;
+      const sample = (c) => st.data.slice(0, 50).map((r) => String(r[c] === undefined ? '' : r[c]).trim()).filter(Boolean);
+      const ratio = (c, test) => { const s = sample(c); return s.length ? s.filter(test).length / s.length : 0; };
+      // ชื่อ-สกุล
+      let nameCol = st.headers.findIndex((h) => /ชื่อ\s*[-–/]?\s*(นาม)?สกุล|ชื่อ\s*และ\s*(นาม)?สกุล|full.?name/i.test(h));
+      if (nameCol < 0 && mp.first_name.cols.length === 1 && !mp.last_name.cols.length && ratio(mp.first_name.cols[0], (v) => /\S\s+\S/.test(v)) >= 0.6) nameCol = mp.first_name.cols[0];
+      if (nameCol < 0 && !mp.first_name.cols.length) nameCol = st.headers.findIndex((h) => /^ชื่อ/.test(h));
+      if (nameCol >= 0 && (!mp.last_name.cols.length || mp.last_name.cols[0] === nameCol) && ratio(nameCol, (v) => /\S\s+\S/.test(v)) >= 0.5) {
+        mp.first_name.cols = [nameCol]; mp.first_name.part = 'name_first';
+        mp.last_name.cols = [nameCol]; mp.last_name.part = 'name_last';
+        st.notes.push(`คอลัมน์ "${st.headers[nameCol]}" มีชื่อและนามสกุลรวมกัน ระบบแยกให้แล้ว (คำสุดท้าย = นามสกุล)`);
+      }
+      // ชั้น/ห้อง
+      const isCls = (v) => splitClass(v).room !== '';
+      let clsCol = st.headers.findIndex((h) => /ชั้น\s*[/\-]?\s*ห้อง|class.?room/i.test(h));
+      if (clsCol < 0 && mp.grade.cols.length === 1 && !mp.room.cols.length && ratio(mp.grade.cols[0], isCls) >= 0.6) clsCol = mp.grade.cols[0];
+      if (clsCol < 0 && mp.room.cols.length === 1 && !mp.grade.cols.length && ratio(mp.room.cols[0], isCls) >= 0.6) clsCol = mp.room.cols[0];
+      if (clsCol >= 0 && ratio(clsCol, isCls) >= 0.5) {
+        mp.grade.cols = [clsCol]; mp.grade.part = 'cls_grade';
+        mp.room.cols = [clsCol]; mp.room.part = 'cls_room';
+        st.notes.push(`คอลัมน์ "${st.headers[clsCol]}" มีชั้นและห้องรวมกัน ระบบแยกให้แล้ว`);
+      }
     };
     const val = (row, mp, k) => {
       let v = mp.cols.map((c) => String(row[c] === undefined ? '' : row[c]).trim()).filter(Boolean).join(mp.sep);
-      if (mp.part === 'before') v = v.split('/')[0];
-      if (mp.part === 'after') v = v.indexOf('/') >= 0 ? v.split('/').slice(1).join('/') : '';
+      if (mp.part === 'name_first') v = splitName(v).first;
+      if (mp.part === 'name_last') v = splitName(v).last;
+      if (mp.part === 'cls_grade') v = splitClass(v).grade;
+      if (mp.part === 'cls_room') v = splitClass(v).room;
+      if (mp.strip) v = v.replace(PREFIX_RE, '');
       v = v.trim();
       if (k === 'student_id' && mp.pad && /^\d+$/.test(v)) v = v.padStart(+mp.pad, '0');
       if (k === 'phone') v = normPhone(v);
@@ -1447,13 +1503,15 @@
           <div class="field"><label>ชีต</label><select class="input" id="iSheet">${st.wb.SheetNames.map((n) => `<option ${n === st.sheet ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
           <div class="field"><label>หัวตารางอยู่แถวที่</label><input type="number" min="1" class="input" id="iHr" value="${st.headerRow}"></div></div>
         <div class="card" style="box-shadow:none;background:#faf8ff"><h3>จับคู่คอลัมน์ Excel → ฐานข้อมูลระบบ</h3>
-          <p class="small" style="margin-top:-4px">กด "+ คอลัมน์" เพื่อรวมหลายคอลัมน์เป็นช่องเดียว (เช่น คำนำหน้า + ชื่อ) และเลือกตัวคั่นได้</p>
+          <p class="small" style="margin-top:-4px">กด "+ คอลัมน์" เพื่อรวมหลายคอลัมน์เป็นช่องเดียว (เช่น คำนำหน้า + ชื่อ) · ถ้าคอลัมน์เดียวมีหลายข้อมูลรวมกัน (เช่น ชื่อ-สกุล, ชั้น/ห้อง) เลือกคอลัมน์เดียวกันให้ทั้งสองช่อง แล้วเลือก "แยกข้อความ"</p>
+          ${st.notes.map((n) => `<div class="demo-banner" style="background:var(--mint);color:#1f6e57;margin-bottom:8px">${ic('check').replace('<svg', '<svg style="width:16px;vertical-align:-3px"')} ${esc(n)}</div>`).join('')}
           ${SYS_FIELDS.map((f) => { const mp = st.map[f.k]; return `<div class="map-row"><div class="sys">${f.label}${f.req ? ' <span style="color:var(--pink-d)">*</span>' : ''}${f.hint ? `<small>${f.hint}</small>` : ''}</div><div>
             <div class="chips">${mp.cols.map((c, j) => `<span class="chip">${esc(colLetter(c))} · ${esc(st.headers[c])}<button data-rmc="${f.k}:${j}" title="เอาออก">×</button></span>`).join('')}
               <span class="chip plus"><select class="input sm" data-addc="${f.k}" style="width:auto;min-width:150px"><option value="">+ ${mp.cols.length ? 'รวมคอลัมน์' : 'เลือกคอลัมน์'}</option>${opts(-1)}</select></span></div>
             <div class="map-opts">
               ${mp.cols.length > 1 ? `ตัวคั่น <select class="input" data-sep="${f.k}"><option value=" " ${mp.sep === ' ' ? 'selected' : ''}>เว้นวรรค</option><option value="" ${mp.sep === '' ? 'selected' : ''}>ติดกัน</option><option value="/" ${mp.sep === '/' ? 'selected' : ''}>/</option><option value="-" ${mp.sep === '-' ? 'selected' : ''}>-</option></select>` : ''}
-              ${mp.cols.length ? `ใช้ข้อความ <select class="input" data-part="${f.k}"><option value="all" ${mp.part === 'all' ? 'selected' : ''}>ทั้งหมด</option><option value="before" ${mp.part === 'before' ? 'selected' : ''}>ส่วนก่อน /</option><option value="after" ${mp.part === 'after' ? 'selected' : ''}>ส่วนหลัง /</option></select>` : ''}
+              ${mp.cols.length && f.k !== 'student_id' && f.k !== 'phone' ? `แยกข้อความ <select class="input" data-part="${f.k}">${SPLIT_OPTS.map(([v, t]) => `<option value="${v}" ${mp.part === v ? 'selected' : ''}>${t}</option>`).join('')}</select>` : ''}
+              ${f.k === 'first_name' && mp.cols.length ? `<label style="display:inline-flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" data-strip ${mp.strip ? 'checked' : ''}> ตัดคำนำหน้าออก (ด.ช. ด.ญ. นาย นางสาว ...)</label>` : ''}
               ${f.k === 'student_id' && mp.cols.length ? `เติม 0 ข้างหน้าให้ครบ <input class="input" type="number" min="0" max="20" data-pad placeholder="-" value="${esc(mp.pad)}" style="width:70px"> หลัก` : ''}
             </div></div></div>`; }).join('')}
         </div>
@@ -1470,6 +1528,7 @@
       $$('[data-rmc]', m.el).forEach((b) => (b.onclick = () => { const [k, j] = b.dataset.rmc.split(':'); st.map[k].cols.splice(+j, 1); step2(); }));
       $$('[data-sep]', m.el).forEach((s) => (s.onchange = () => { st.map[s.dataset.sep].sep = s.value; step2(); }));
       $$('[data-part]', m.el).forEach((s) => (s.onchange = () => { st.map[s.dataset.part].part = s.value; step2(); }));
+      const strip = $('[data-strip]', m.el); if (strip) strip.onchange = () => { st.map.first_name.strip = strip.checked; step2(); };
       const pad = $('[data-pad]', m.el); if (pad) pad.onchange = () => { st.map.student_id.pad = pad.value; step2(); };
       if (!m.foot) return;
       $('[data-back]', m.el).onclick = step1;
