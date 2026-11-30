@@ -503,6 +503,7 @@
     S.user = b.user;
     S.settings = b.settings || S.settings;
     S.categories = b.categories || [];
+    S.incomeCategories = b.incomeCategories || [];
     S.years = b.years && b.years.length ? b.years : [curBE()];
     if (S.years.indexOf(curBE()) < 0) S.years.unshift(curBE());
     if (!S.year) S.year = S.years[0];
@@ -635,7 +636,7 @@
     if (u.type === 'student' || u.type === 'parent') items.push(['my', 'receipt', u.type === 'parent' ? 'ใบเสร็จบุตรหลาน' : 'ใบเสร็จของฉัน']);
     if (isStaff()) items.push(['reports', 'report', 'รายงาน & ใบเสร็จ']);
     if (canManage()) items.push(isAdmin() ? 'ผู้ดูแลระบบ' : 'จัดการข้อมูล', ['students', 'users', 'ฐานข้อมูลนักเรียน'], ['parents', 'parent', 'ผู้ปกครอง']);
-    if (isAdmin()) items.push(['assistants', 'key', 'ผู้ช่วยแอดมิน'], ['categories', 'tag', 'หมวดหมู่รายจ่าย'], ['settings', 'settings', 'ตั้งค่าระบบ']);
+    if (isAdmin()) items.push(['assistants', 'key', 'ผู้ช่วยแอดมิน'], ['incomecats', 'tag', 'หมวดหมู่รายรับ'], ['categories', 'tag', 'หมวดหมู่รายจ่าย'], ['settings', 'settings', 'ตั้งค่าระบบ']);
     return items;
   }
   function roleLabel() {
@@ -925,6 +926,17 @@
     return cam;
   }
 
+  /** ช่อง "รายการ" ของรายรับ: เลือกจากหมวดหมู่รายรับที่แอดมินตั้งไว้ (ถ้ายังไม่มีหมวดหมู่ = พิมพ์เอง) */
+  const DEFAULT_INCOME_ITEM = 'ค่าเข้าร่วมกิจกรรมค่ายปรับพฤติกรรม';
+  const defaultIncomeItem = () => (S.incomeCategories && S.incomeCategories[0]) || DEFAULT_INCOME_ITEM;
+  function incomeItemField(attrs, value, cls = '') {
+    const cats = S.incomeCategories || [];
+    if (!cats.length) return `<input class="input ${cls}" ${attrs} value="${esc(value)}" placeholder="รายการ">`;
+    const opts = cats.slice();
+    if (value && opts.indexOf(value) < 0) opts.unshift(value);
+    return `<select class="input ${cls}" ${attrs}>${opts.map((c) => `<option ${c === value ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
+  }
+
   // ================= Income entry (multi-row) =================
   function openIncomeEntry() {
     if (!S.students.length) { toast('ยังไม่มีข้อมูลนักเรียนในระบบ กรุณาให้แอดมินนำเข้าก่อน', 'err'); return; }
@@ -938,11 +950,11 @@
       title: `${ic('in').replace('<svg', '<svg style="width:22px;vertical-align:-5px;color:var(--mint-d)"')} บันทึกรายรับ`, size: 'xl', dismissable: false,
       body: `<div class="entry-defaults"><div class="grid4">
           <div class="field"><label>วันที่รับเงิน</label><input type="date" class="input" id="eDate" value="${todayISO()}"></div>
-          <div class="field"><label>รายการ (ค่าเริ่มต้น)</label><input class="input" id="eItem" value="ค่าเข้าร่วมกิจกรรมค่ายปรับพฤติกรรม"></div>
+          <div class="field"><label>รายการ (ค่าเริ่มต้น)</label>${incomeItemField('id="eItem"', defaultIncomeItem())}</div>
           <div class="field"><label>จำนวนเงิน (ค่าเริ่มต้น)</label><input type="number" class="input" id="eAmt" min="0" step="0.01" placeholder="0.00"></div>
           <div class="field"><label>${METHOD_LABEL} (ค่าเริ่มต้น)</label><select class="input" id="eMethod">${METHODS.map((x) => `<option>${x}</option>`).join('')}</select></div>
         </div><div class="small" style="padding-bottom:12px">ค่าเริ่มต้นจะถูกใส่ให้ทุกแถวที่เพิ่มใหม่ · แต่ละแถวออกใบเสร็จ 1 ใบต่อนักเรียน 1 คน · กด <b>Enter</b> เพื่อไปช่องถัดไป ·
-          ค้นหาจาก<b>ชื่อผู้ปกครอง</b>ก่อนก็ได้ ระบบจะแสดงนักเรียนที่ผูกไว้ให้เลือก</div></div>
+          ค้นหาจาก<b>ชื่อผู้ปกครอง</b>ก่อนก็ได้ ระบบจะแสดงนักเรียนที่ผูกไว้ให้เลือก${!(S.incomeCategories || []).length ? ` · <span style="color:var(--pink-d)">ยังไม่มีหมวดหมู่รายรับ${isAdmin() ? ' (เพิ่มได้ที่เมนู "หมวดหมู่รายรับ")' : ' (ให้แอดมินเพิ่ม)'} จึงพิมพ์รายการเองได้</span>` : ''}</div></div>
         <div class="table-wrap"><table class="tbl responsive entry-table"><thead><tr>
           <th>#</th><th style="min-width:230px">นักเรียน (ค้นหาจากรหัส/ชื่อ)</th><th style="min-width:190px">ชื่อผู้ปกครอง</th><th style="min-width:170px">รายการ</th>
           <th style="min-width:110px">จำนวนเงิน</th><th style="min-width:130px">${METHOD_LABEL}</th><th style="min-width:130px">หมายเหตุ</th><th style="min-width:190px">รูปแนบ</th><th></th></tr></thead>
@@ -973,7 +985,7 @@
       tr.innerHTML = `<td class="rowno" data-label="#"></td>
         <td data-label="นักเรียน"><input class="input sm" data-f="stu" placeholder="พิมพ์รหัสหรือชื่อ..." autocomplete="off"><div data-picked></div></td>
         <td data-label="ชื่อผู้ปกครอง"><input class="input sm" data-f="parent" placeholder="ชื่อผู้ปกครอง (ค้นหาได้)" autocomplete="off"></td>
-        <td data-label="รายการ"><input class="input sm" data-f="item" value="${esc(row.item)}"></td>
+        <td data-label="รายการ">${incomeItemField('data-f="item"', row.item, 'sm')}</td>
         <td data-label="จำนวนเงิน"><input class="input sm" data-f="amount" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(row.amount)}" placeholder="0.00"></td>
         <td data-label="${METHOD_LABEL}"><select class="input sm" data-f="method">${METHODS.map((x) => `<option ${x === row.method ? 'selected' : ''}>${x}</option>`).join('')}</select></td>
         <td data-label="หมายเหตุ"><input class="input sm" data-f="note"></td>
@@ -1023,7 +1035,8 @@
       parentIn.addEventListener('input', () => { row.parent = parentIn.value; row.parentAuto = false; });
       parentIn.setAttribute('enterkeyhint', 'next');
 
-      f('item').oninput = (e) => (row.item = e.target.value);
+      f('item').addEventListener('input', (e) => (row.item = e.target.value));
+      f('item').addEventListener('change', (e) => { row.item = e.target.value; if (e.target.tagName === 'SELECT') f('amount').focus(); });
       f('amount').oninput = (e) => { row.amount = e.target.value; row._autoAmt = false; updateSum(); };
       f('method').onchange = (e) => { row.method = e.target.value; f('note').focus(); };
       f('note').oninput = (e) => (row.note = e.target.value);
@@ -1122,7 +1135,7 @@
         <div class="field"><label>ชื่อผู้ปกครอง</label><input class="input" id="uPar" value="${esc(r.parent_name)}" list="uPl"><datalist id="uPl">${(S.parentsByStudent[r.student_id] || []).map((p) => `<option value="${esc(p)}">`).join('')}</datalist></div>
         <div class="grid2"><div class="field"><label>วันที่</label><input type="date" class="input" id="uDate" value="${esc(r.date)}"></div>
           <div class="field"><label>จำนวนเงิน</label><input type="number" step="0.01" class="input" id="uAmt" value="${esc(r.amount)}"></div></div>
-        <div class="field"><label>รายการ</label><input class="input" id="uItem" value="${esc(r.item)}"></div>
+        <div class="field"><label>รายการ</label>${incomeItemField('id="uItem"', r.item)}</div>
         <div class="grid2"><div class="field"><label>${METHOD_LABEL}</label><select class="input" id="uMet">${METHODS.map((x) => `<option ${x === r.method ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
           <div class="field"><label>หมายเหตุ</label><input class="input" id="uNote" value="${esc(r.note)}"></div></div>
         <div class="small">เลขที่ใบเสร็จจะไม่เปลี่ยน · จัดการรูปแนบได้ที่หน้าใบเสร็จ</div>`,
@@ -1573,12 +1586,13 @@
         (!f || (f === 'staff' ? s.role === 'staff' : f === 'nophone' ? !s.phone : !!s.phone)) &&
         (!q || [s.student_id, s.prefix, s.first_name, s.last_name, s.phone].join(' ').toLowerCase().includes(q)));
       const shown = list.slice(0, limit);
-      $('#sList').innerHTML = `<p class="small">ทั้งหมด ${all.length} คน · แสดง ${shown.length} จาก ${list.length} · ผู้บันทึก ${all.filter((s) => s.role === 'staff').length} คน</p>` + (list.length ? `<div class="table-wrap"><table class="tbl responsive"><thead><tr>
+      $('#sList').innerHTML = `<p class="small">ทั้งหมด ${all.length} คน · แสดง ${shown.length} จาก ${list.length} · ผู้บันทึก ${all.filter((s) => s.role === 'staff').length} คน</p>` + (list.length ? `<div class="table-wrap"><table class="tbl responsive compact-m"><thead><tr>
         <th>รหัส</th><th>ชื่อ - นามสกุล</th><th>ชั้น</th><th>ห้อง</th><th>เบอร์โทร (รหัสผ่าน)</th><th>สิทธิ์บันทึกรายรับ-รายจ่าย</th><th></th></tr></thead><tbody>
-        ${shown.map((s) => `<tr><td data-label="รหัส"><span class="no">${esc(s.student_id)}</span></td><td data-label="ชื่อ">${s.prefix ? `<span class="small">${esc(s.prefix)}</span>` : ''}<b>${esc(s.first_name)} ${esc(s.last_name)}</b></td>
-          <td data-label="ชั้น">${esc(s.grade)}</td><td data-label="ห้อง">${esc(s.room)}</td>
-          <td data-label="เบอร์โทร">${s.phone ? esc(fmtPhone(s.phone)) : '<span class="pill gray">ยังไม่ตั้ง</span>'}</td>
-          <td data-label="สิทธิ์บันทึก">${isAdmin() ? `<label class="switch" title="ให้สิทธิ์บันทึก"><input type="checkbox" data-role="${esc(s.student_id)}" ${s.role === 'staff' ? 'checked' : ''}><span></span></label> ` : ''}<span class="small">${s.role === 'staff' ? 'ผู้บันทึก' : 'ดูอย่างเดียว'}</span></td>
+        ${shown.map((s) => `<tr><td data-label="รหัส" class="d-only"><span class="no">${esc(s.student_id)}</span></td><td data-label="ชื่อ">${s.prefix ? `<span class="small">${esc(s.prefix)}</span>` : ''}<b>${esc(s.first_name)} ${esc(s.last_name)}</b>
+            <div class="m-only small"><span class="no">${esc(s.student_id)}</span> · ${esc(classOf(s) || '-')} · ${s.phone ? esc(fmtPhone(s.phone)) : 'ยังไม่ตั้งเบอร์'}${s.role === 'staff' ? ' · <span style="color:var(--mint-d)">ผู้บันทึก</span>' : ''}</div></td>
+          <td data-label="ชั้น" class="d-only">${esc(s.grade)}</td><td data-label="ห้อง" class="d-only">${esc(s.room)}</td>
+          <td data-label="เบอร์โทร" class="d-only">${s.phone ? esc(fmtPhone(s.phone)) : '<span class="pill gray">ยังไม่ตั้ง</span>'}</td>
+          <td data-label="สิทธิ์บันทึก">${isAdmin() ? `<label class="switch" title="ให้สิทธิ์บันทึก"><input type="checkbox" data-role="${esc(s.student_id)}" ${s.role === 'staff' ? 'checked' : ''}><span></span></label> ` : ''}<span class="small d-only">${s.role === 'staff' ? 'ผู้บันทึก' : 'ดูอย่างเดียว'}</span></td>
           <td class="acts"><button class="btn icon sm ghost" data-ed="${esc(s.student_id)}" title="แก้ไข">${ic('edit')}</button>${s.phone ? `<button class="btn icon sm ghost" data-rp="${esc(s.student_id)}" title="รีเซ็ตเบอร์ (ให้ตั้งใหม่)">${ic('phone')}</button>` : ''}<button class="btn icon sm danger-soft" data-dl="${esc(s.student_id)}" title="ลบ">${ic('trash')}</button></td></tr>`).join('')}
         </tbody></table></div>${list.length > limit ? `<div style="text-align:center;margin-top:12px"><button class="btn soft" id="sMore">แสดงเพิ่ม</button></div>` : ''}` : emptyHTML('ไม่พบนักเรียน — เริ่มต้นด้วยปุ่ม "นำเข้าจาก Excel"', 'users'));
       const more = $('#sMore'); if (more) more.onclick = () => { limit += 300; draw(); };
@@ -1829,10 +1843,12 @@
     const draw = () => {
       const q = $('#qP').value.trim().toLowerCase();
       const list = all.filter((p) => !q || [p.first_name, p.last_name, p.phone, p.student_ids].join(' ').toLowerCase().includes(q));
-      $('#pList').innerHTML = `<p class="small">ทั้งหมด ${all.length} คน</p>` + (list.length ? `<div class="table-wrap"><table class="tbl responsive"><thead><tr><th>ชื่อ - นามสกุล</th><th>เบอร์โทร</th><th>นักเรียนในความดูแล</th><th>ลงทะเบียน</th><th></th></tr></thead><tbody>
-        ${list.map((p) => `<tr><td data-label="ชื่อ"><b>${esc(p.first_name)} ${esc(p.last_name)}</b></td><td data-label="เบอร์">${esc(fmtPhone(p.phone))}</td>
-          <td data-label="นักเรียน">${String(p.student_ids).split(',').filter(Boolean).map((id) => `<span class="pill sky" style="margin:2px">${esc(id)} ${esc((sMap[id] || {}).name || '')}</span>`).join('')}</td>
-          <td data-label="ลงทะเบียน">${thDate(p.created_at, true)}</td>
+      $('#pList').innerHTML = `<p class="small">ทั้งหมด ${all.length} คน</p>` + (list.length ? `<div class="table-wrap"><table class="tbl responsive compact-m"><thead><tr><th>ชื่อ - นามสกุล</th><th>เบอร์โทร</th><th>นักเรียนในความดูแล</th><th>ลงทะเบียน</th><th></th></tr></thead><tbody>
+        ${list.map((p) => `<tr><td data-label="ชื่อ"><b>${esc(p.first_name)} ${esc(p.last_name)}</b>
+            <div class="m-only small">${esc(fmtPhone(p.phone))} · ${String(p.student_ids).split(',').filter(Boolean).map((id) => `${esc(id)} ${esc(((sMap[id] || {}).name || '').replace(/^(เด็กชาย|เด็กหญิง|ด\.ช\.|ด\.ญ\.|นางสาว|นาย|นาง)/, ''))}`).join(', ')}</div></td>
+          <td data-label="เบอร์" class="d-only">${esc(fmtPhone(p.phone))}</td>
+          <td data-label="นักเรียน" class="d-only">${String(p.student_ids).split(',').filter(Boolean).map((id) => `<span class="pill sky" style="margin:2px">${esc(id)} ${esc((sMap[id] || {}).name || '')}</span>`).join('')}</td>
+          <td data-label="ลงทะเบียน" class="d-only">${thDate(p.created_at, true)}</td>
           <td class="acts"><button class="btn icon sm danger-soft" data-dp="${esc(p.parent_id)}" title="ลบ">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>` : emptyHTML('ยังไม่มีผู้ปกครองลงทะเบียน', 'parent'));
       $$('[data-dp]').forEach((b) => (b.onclick = async () => {
         if (!(await confirmBox({ title: 'ลบผู้ปกครอง', html: '<p>ลบบัญชีผู้ปกครองนี้? (ลงทะเบียนใหม่ได้ภายหลัง)</p>', ok: 'ลบ', icon: 'trash', tone: 'pink' }))) return;
@@ -1844,29 +1860,36 @@
   };
 
   // ================= Categories (admin) =================
-  PAGES.categories = async function () {
+  // หมวดหมู่รายรับ / รายจ่าย (แอดมินเพิ่มเอง)
+  function categoryPage(type) {
+    const isIn = type === 'income';
+    const key = isIn ? 'incomeCategories' : 'categories';
     const draw = () => {
-      setMain(pageHead('หมวดหมู่รายจ่าย', 'tag', 'peach') + `<div class="card" style="max-width:640px">
-        <form id="cForm" class="toolbar"><input class="input" id="cName" placeholder="ชื่อหมวดหมู่ใหม่ เช่น ค่าอาหาร" style="flex:1;min-width:180px"><button class="btn peach">${ic('plus')} เพิ่ม</button></form>
-        ${S.categories.length ? `<table class="tbl"><tbody>${S.categories.map((c) => `<tr><td><span class="pill peach">${esc(c)}</span></td><td class="acts"><button class="btn icon sm ghost" data-ec="${esc(c)}">${ic('edit')}</button><button class="btn icon sm danger-soft" data-dc="${esc(c)}">${ic('trash')}</button></td></tr>`).join('')}</tbody></table>` : emptyHTML('ยังไม่มีหมวดหมู่', 'tag')}
+      const list = S[key];
+      setMain(pageHead(isIn ? 'หมวดหมู่รายรับ' : 'หมวดหมู่รายจ่าย', 'tag', isIn ? 'mint' : 'peach') + `<div class="card" style="max-width:640px">
+        <p class="small" style="margin-top:0">${isIn ? 'รายการเหล่านี้จะเป็นตัวเลือกในช่อง "รายการ" ตอนบันทึกรายรับ เช่น ค่าเข้าร่วมกิจกรรมค่าย, เงินบริจาค' : 'ใช้เลือกหมวดหมู่ของแต่ละรายการในบิลรายจ่าย เช่น ค่าอาหาร, ค่าเดินทาง'}</p>
+        <form id="cForm" class="toolbar"><input class="input" id="cName" placeholder="${isIn ? 'เช่น ค่าเข้าร่วมกิจกรรมค่าย' : 'เช่น ค่าอาหาร'}" style="flex:1;min-width:180px"><button class="btn ${isIn ? 'mint' : 'peach'}">${ic('plus')} เพิ่ม</button></form>
+        ${list.length ? `<table class="tbl"><tbody>${list.map((c) => `<tr><td><span class="pill ${isIn ? 'mint' : 'peach'}">${esc(c)}</span></td><td class="acts"><button class="btn icon sm ghost" data-ec="${esc(c)}">${ic('edit')}</button><button class="btn icon sm danger-soft" data-dc="${esc(c)}">${ic('trash')}</button></td></tr>`).join('')}</tbody></table>` : emptyHTML('ยังไม่มีหมวดหมู่', 'tag')}
       </div>`);
       $('#cForm').onsubmit = async (e) => {
         e.preventDefault();
         const name = $('#cName').value.trim(); if (!name) return;
-        await quiet(busy($('#cForm button'), async () => { S.categories = await api('saveCategory', { name }); toast('เพิ่มแล้ว', 'ok'); draw(); }));
+        await quiet(busy($('#cForm button'), async () => { S[key] = await api('saveCategory', { name, type }); toast('เพิ่มแล้ว', 'ok'); draw(); $('#cName').focus(); }));
       };
       $$('[data-ec]').forEach((b) => (b.onclick = async () => {
         const v = await promptBox({ title: 'แก้ไขหมวดหมู่', label: 'ชื่อหมวดหมู่', value: b.dataset.ec });
         if (!v || v === b.dataset.ec) return;
-        try { S.categories = await api('saveCategory', { name: v, original: b.dataset.ec }); toast('แก้ไขแล้ว (รายจ่ายเดิมยังใช้ชื่อเก่า)', 'ok'); draw(); } catch (e) { toast(e.message, 'err'); }
+        try { S[key] = await api('saveCategory', { name: v, original: b.dataset.ec, type }); toast('แก้ไขแล้ว (รายการเดิมที่บันทึกไว้ยังใช้ชื่อเก่า)', 'ok'); draw(); } catch (e) { toast(e.message, 'err'); }
       }));
       $$('[data-dc]').forEach((b) => (b.onclick = async () => {
-        if (!(await confirmBox({ title: 'ลบหมวดหมู่', html: `<p>ลบหมวดหมู่ <b>${esc(b.dataset.dc)}</b>?<br><span class="small">รายจ่ายเดิมที่ใช้หมวดนี้ยังแสดงชื่อเดิม</span></p>`, ok: 'ลบ', icon: 'trash', tone: 'pink' }))) return;
-        try { S.categories = await api('deleteCategory', { name: b.dataset.dc }); toast('ลบแล้ว', 'ok'); draw(); } catch (e) { toast(e.message, 'err'); }
+        if (!(await confirmBox({ title: 'ลบหมวดหมู่', html: `<p>ลบหมวดหมู่ <b>${esc(b.dataset.dc)}</b>?<br><span class="small">รายการเดิมที่บันทึกไว้ยังแสดงชื่อเดิม</span></p>`, ok: 'ลบ', icon: 'trash', tone: 'pink' }))) return;
+        try { S[key] = await api('deleteCategory', { name: b.dataset.dc, type }); toast('ลบแล้ว', 'ok'); draw(); } catch (e) { toast(e.message, 'err'); }
       }));
     };
     draw();
-  };
+  }
+  PAGES.incomecats = () => categoryPage('income');
+  PAGES.categories = () => categoryPage('expense');
 
   // ================= Assistants (admin) =================
   PAGES.assistants = async function () {
