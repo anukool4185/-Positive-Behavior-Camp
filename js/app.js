@@ -136,6 +136,7 @@
     ban: '<circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/>',
     undo: '<path d="M3 7v6h6"/><path d="M3 13a9 9 0 1 0 3-7.7L3 7"/>',
     swap: '<path d="M17 3l4 4-4 4M3 7h18M7 21l-4-4 4-4M21 17H3"/>',
+    crop: '<path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/>',
     pen: '<path d="M3 21c3-1 5-3 7-6l8-8a2.1 2.1 0 0 0-3-3l-8 8c-3 2-5 4-6 7z"/><path d="M14 6l3 3"/><path d="M15 21h6"/>',
     camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
     phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/>',
@@ -350,11 +351,14 @@
    * → รวมกลุ่มเส้นที่อยู่ใกล้กันรอบเส้นที่ใหญ่ที่สุด → ตัดกรอบพอดี → พื้นหลังโปร่งใส
    * strength 0.5–2: มาก = เก็บเส้นจางได้มากขึ้น
    */
-  function extractSignature(img, strength = 1) {
-    const k = Math.min(1, 1400 / Math.max(img.naturalWidth, img.naturalHeight));
-    const w = Math.max(1, Math.round(img.naturalWidth * k)), h = Math.max(1, Math.round(img.naturalHeight * k));
+  function extractSignature(img, strength = 1, region = null) {
+    // region = กรอบที่ผู้ใช้ครอบเอง {x, y, w, h} เป็นสัดส่วน 0–1 ของรูป
+    const NW = img.naturalWidth, NH = img.naturalHeight;
+    const sx = region ? region.x * NW : 0, sy = region ? region.y * NH : 0, sw = region ? region.w * NW : NW, sh = region ? region.h * NH : NH;
+    const k = Math.min(1, 1400 / Math.max(sw, sh));
+    const w = Math.max(1, Math.round(sw * k)), h = Math.max(1, Math.round(sh * k));
     const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
-    const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, w, h); cx.drawImage(img, 0, 0, w, h);
+    const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, w, h); cx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
     const px = cx.getImageData(0, 0, w, h).data;
     const N = w * h, lum = new Float32Array(N);
     for (let i = 0; i < N; i++) lum[i] = 0.299 * px[i * 4] + 0.587 * px[i * 4 + 1] + 0.114 * px[i * 4 + 2];
@@ -372,7 +376,7 @@
     }
     const C = 18 / strength;
     const mask = new Uint8Array(N);
-    const mx = Math.round(w * 0.015), my = Math.round(h * 0.015); // ตัดขอบรูปที่มักมีเงา
+    const mx = region ? 0 : Math.round(w * 0.015), my = region ? 0 : Math.round(h * 0.015); // ตัดขอบรูปที่มักมีเงา
     for (let y = my; y < h - my; y++) for (let x = mx; x < w - mx; x++) { const i = y * w + x; if (lum[i] < mean[i] - C && lum[i] < 215) mask[i] = 1; }
     // หากลุ่มเส้น (connected components)
     const lab = new Int32Array(N), stack = new Int32Array(N), comps = [];
@@ -392,7 +396,17 @@
     }
     const minArea = Math.max(6, N * 0.00002);
     const cand = comps.filter((c) => c.area >= minArea && (c.x1 - c.x0) < w * 0.92 && (c.y1 - c.y0) < h * 0.85).sort((a, b) => b.area - a.area);
-    if (!cand.length) return null;
+    if (!cand.length && !region) return null;
+    if (region) { // ครอบเอง: ใช้ทุกเส้นในกรอบ
+      const out = document.createElement('canvas'); out.width = w; out.height = h;
+      const ox = out.getContext('2d'), od = ox.createImageData(w, h);
+      for (let i = 0; i < N; i++) {
+        const a = Math.max(0, Math.min(1, (mean[i] - lum[i] - C * 0.4) / (C * 1.2)));
+        od.data[i * 4] = 22; od.data[i * 4 + 1] = 28; od.data[i * 4 + 2] = 70; od.data[i * 4 + 3] = Math.round(a * 255);
+      }
+      ox.putImageData(od, 0, 0);
+      return { data: fitCanvas(out).toDataURL('image/png'), rect: region };
+    }
     const sel = Object.assign({}, cand[0]), used = new Set([cand[0].id]);
     const gap = Math.max(14, Math.max(w, h) * 0.07);
     for (let changed = true; changed;) {
@@ -420,23 +434,82 @@
       od.data[o] = 22; od.data[o + 1] = 28; od.data[o + 2] = 70; od.data[o + 3] = Math.round(a * 255);
     }
     ox.putImageData(od, 0, 0);
-    return fitCanvas(out).toDataURL('image/png');
+    return { data: fitCanvas(out).toDataURL('image/png'), rect: { x: X0 / w, y: Y0 / h, w: ow / w, h: oh / h } };
+  }
+
+  /** กรอบครอบรูปแบบลากได้: ลากในกรอบ = เลื่อน · ลากมุม = ย่อ/ขยาย · ลากนอกกรอบ = วาดกรอบใหม่ */
+  function cropEditor(holder, img, rect) {
+    const cv = document.createElement('canvas'); cv.className = 'crop-cv';
+    holder.innerHTML = ''; holder.appendChild(cv);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dw = Math.max(200, (holder.clientWidth || 332) - 12);
+    const scale = Math.min(dw / img.naturalWidth, 380 / img.naturalHeight);
+    const W = Math.round(img.naturalWidth * scale), H = Math.round(img.naturalHeight * scale);
+    cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    const ctx = cv.getContext('2d');
+    let r = Object.assign({ x: 0.1, y: 0.3, w: 0.8, h: 0.4 }, rect || {});
+    const HS = 16; // ขนาดจุดจับมุม (px)
+    const draw = () => {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.drawImage(img, 0, 0, W, H);
+      const x = r.x * W, y = r.y * H, w = r.w * W, h = r.h * H;
+      ctx.fillStyle = 'rgba(30,20,60,.5)';
+      ctx.fillRect(0, 0, W, y); ctx.fillRect(0, y + h, W, H - y - h); ctx.fillRect(0, y, x, h); ctx.fillRect(x + w, y, W - x - w, h);
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.strokeRect(x, y, w, h); ctx.setLineDash([]);
+      ctx.fillStyle = '#7b62c9';
+      [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].forEach(([a, b]) => { ctx.fillRect(a - HS / 2, b - HS / 2, HS, HS); ctx.strokeRect(a - HS / 2, b - HS / 2, HS, HS); });
+    };
+    const clamp = () => {
+      r.w = Math.max(0.04, Math.min(1, r.w)); r.h = Math.max(0.03, Math.min(1, r.h));
+      r.x = Math.max(0, Math.min(1 - r.w, r.x)); r.y = Math.max(0, Math.min(1 - r.h, r.y));
+    };
+    let mode = null, start = null, r0 = null;
+    const pt = (e) => { const b = cv.getBoundingClientRect(); return { x: (e.clientX - b.left) / W, y: (e.clientY - b.top) / H }; };
+    cv.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); cv.setPointerCapture(e.pointerId);
+      const p = pt(e), tx = (HS * 1.2) / W, ty = (HS * 1.2) / H;
+      start = p; r0 = Object.assign({}, r);
+      const near = (cx, cy) => Math.abs(p.x - cx) < tx && Math.abs(p.y - cy) < ty;
+      if (near(r.x, r.y)) mode = 'tl'; else if (near(r.x + r.w, r.y)) mode = 'tr'; else if (near(r.x, r.y + r.h)) mode = 'bl'; else if (near(r.x + r.w, r.y + r.h)) mode = 'br';
+      else if (p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h) mode = 'move';
+      else { mode = 'br'; r = { x: p.x, y: p.y, w: 0.04, h: 0.03 }; r0 = Object.assign({}, r); }
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (!mode) return; e.preventDefault();
+      const p = pt(e), dx = p.x - start.x, dy = p.y - start.y;
+      if (mode === 'move') { r.x = r0.x + dx; r.y = r0.y + dy; }
+      if (mode === 'tl') { r.x = Math.min(r0.x + dx, r0.x + r0.w - 0.04); r.y = Math.min(r0.y + dy, r0.y + r0.h - 0.03); r.w = r0.x + r0.w - r.x; r.h = r0.y + r0.h - r.y; }
+      if (mode === 'tr') { r.y = Math.min(r0.y + dy, r0.y + r0.h - 0.03); r.w = r0.w + dx; r.h = r0.y + r0.h - r.y; }
+      if (mode === 'bl') { r.x = Math.min(r0.x + dx, r0.x + r0.w - 0.04); r.w = r0.x + r0.w - r.x; r.h = r0.h + dy; }
+      if (mode === 'br') { r.w = r0.w + dx; r.h = r0.h + dy; }
+      clamp(); draw();
+    });
+    ['pointerup', 'pointercancel'].forEach((ev) => cv.addEventListener(ev, () => (mode = null)));
+    clamp(); draw();
+    return { get: () => Object.assign({}, r) };
   }
 
   /** หน้าต่างเซ็นชื่อ → คืนค่า data URL ของลายเซ็น (PNG พื้นโปร่งใส) หรือ null ถ้ายกเลิก */
-  function captureSignature(title = 'ลายเซ็น') {
+  function captureSignature(title = 'ลายเซ็น', current = '') {
     return new Promise((resolve) => {
-      let result = null, done = false, img = null, strength = 1;
+      let result = null, done = false, img = null, strength = 1, manual = null, autoRect = null, crop = null;
       const m = modal({
         title: `${ic('pen')} ${esc(title)}`, size: 'lg',
-        body: `<div class="tabs" style="max-width:460px"><button class="tab active" data-st="draw">${ic('pen')} เซ็นบนหน้าจอ</button><button class="tab" data-st="cam">${ic('camera')} ถ่ายรูป</button><button class="tab" data-st="file">${ic('image')} เลือกไฟล์</button></div>
+        body: `${current ? `<div class="sig-current"><span class="small">ลายเซ็นปัจจุบัน (ยังใช้อยู่จนกว่าจะกด "ใช้ลายเซ็นนี้")</span><div class="sig-box"><img src="${current}" alt=""></div></div>` : ''}
+          <div class="tabs" style="max-width:460px"><button class="tab active" data-st="draw">${ic('pen')} เซ็นบนหน้าจอ</button><button class="tab" data-st="cam">${ic('camera')} ถ่ายรูป</button><button class="tab" data-st="file">${ic('image')} เลือกไฟล์</button></div>
           <div id="sgDraw"><div class="sig-pad"><canvas id="sgCanvas"></canvas><div class="sig-guide">เซ็นชื่อในกรอบนี้</div></div>
             <div style="display:flex;justify-content:space-between;margin-top:8px"><span class="small">ใช้นิ้ว ปากกา หรือเมาส์</span><button class="btn sm ghost" id="sgClear">${ic('trash')} ล้าง</button></div></div>
           <div id="sgPhoto" style="display:none">
             <p class="small" style="margin-top:0">ถ่ายรูปหรือเลือกรูปลายเซ็นบนกระดาษสีอ่อน ระบบจะตัดให้เหลือเฉพาะลายเซ็นและทำพื้นหลังโปร่งใส</p>
             <input type="file" accept="image/*" capture="environment" id="sgCamF" hidden><input type="file" accept="image/*" id="sgFileF" hidden>
             <div class="sig-preview" id="sgPrev"><span class="small">ยังไม่ได้เลือกรูป</span></div>
-            <div class="map-opts" id="sgAdj" style="display:none">ความเข้มของเส้น <input type="range" min="0.5" max="2" step="0.1" value="1" id="sgStr" style="width:160px"> <button class="btn sm ghost" id="sgRe">${ic('camera')} เลือกรูปใหม่</button></div>
+            <div class="map-opts" id="sgAdj" style="display:none">ความเข้มของเส้น <input type="range" min="0.5" max="2" step="0.1" value="1" id="sgStr" style="width:140px">
+              <button class="btn sm soft" id="sgCropBtn">${ic('crop')} ครอบเอง</button><button class="btn sm ghost" id="sgRe">${ic('camera')} เลือกรูปใหม่</button></div>
+            <div id="sgCrop" style="display:none;margin-top:10px">
+              <p class="small" style="margin:0 0 6px">ลากในกรอบเพื่อเลื่อน · ลากมุมสีม่วงเพื่อย่อ/ขยาย · ลากนอกกรอบเพื่อวาดกรอบใหม่</p>
+              <div class="crop-holder" id="sgCropBox"></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn sm mint" id="sgCropOk">${ic('check')} ใช้กรอบนี้</button><button class="btn sm ghost" id="sgCropAuto">${ic('refresh')} กลับไปครอบอัตโนมัติ</button></div>
+            </div>
           </div>`,
         footer: `<button class="btn ghost" data-c>ยกเลิก</button><button class="btn mint" data-ok>${ic('check')} ใช้ลายเซ็นนี้</button>`,
         onClose: () => { if (!done) resolve(null); },
@@ -465,11 +538,26 @@
       let mode = 'draw';
       const showPreview = () => {
         const prev = $('#sgPrev', m.el);
-        result = img ? extractSignature(img, strength) : null;
-        prev.innerHTML = result ? `<img src="${result}" alt="ลายเซ็น">` : '<span class="small" style="color:var(--pink-d)">หาลายเซ็นในรูปไม่พบ ลองถ่ายใหม่ให้เห็นลายเซ็นชัดๆ บนพื้นสีอ่อน หรือปรับความเข้ม</span>';
+        const out = img ? extractSignature(img, strength, manual) : null;
+        result = out ? out.data : null;
+        if (out && !manual) autoRect = out.rect;
+        prev.innerHTML = result ? `<img src="${result}" alt="ลายเซ็น"><span class="sig-badge ${manual ? 'new' : ''}" style="position:absolute;top:6px;left:6px">${manual ? 'ครอบเอง' : 'ครอบอัตโนมัติ'}</span>` : '<span class="small" style="color:var(--pink-d)">หาลายเซ็นในรูปไม่พบ ลองกด "ครอบเอง" หรือถ่ายใหม่ให้เห็นลายเซ็นชัดๆ บนพื้นสีอ่อน</span>';
         $('#sgAdj', m.el).style.display = img ? '' : 'none';
       };
-      const pick = async (f) => { if (!f) return; try { img = await loadImageFile(f); showPreview(); } catch (e) { toast(e.message, 'err'); } };
+      const pick = async (f) => {
+        if (!f) return;
+        try { img = await loadImageFile(f); manual = null; autoRect = null; $('#sgCrop', m.el).style.display = 'none'; showPreview(); }
+        catch (e) { toast(e.message, 'err'); }
+      };
+      $('#sgCropBtn', m.el).onclick = () => {
+        $('#sgCrop', m.el).style.display = '';
+        // เริ่มจากกรอบที่ระบบครอบให้ (ขยายออกนิดหน่อย) แล้วให้ผู้ใช้ปรับต่อ
+        const a = manual || (autoRect ? { x: autoRect.x - 0.03, y: autoRect.y - 0.03, w: autoRect.w + 0.06, h: autoRect.h + 0.06 } : null);
+        crop = cropEditor($('#sgCropBox', m.el), img, a);
+        $('#sgCropBox', m.el).scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      };
+      $('#sgCropOk', m.el).onclick = () => { manual = crop.get(); $('#sgCrop', m.el).style.display = 'none'; showPreview(); };
+      $('#sgCropAuto', m.el).onclick = () => { manual = null; $('#sgCrop', m.el).style.display = 'none'; showPreview(); };
       $('#sgCamF', m.el).onchange = (e) => { pick(e.target.files[0]); e.target.value = ''; };
       $('#sgFileF', m.el).onchange = (e) => { pick(e.target.files[0]); e.target.value = ''; };
       $('#sgStr', m.el).oninput = (e) => { strength = +e.target.value; showPreview(); };
@@ -1138,6 +1226,33 @@
   }
 
   /**
+   * บล็อกลายเซ็นแบ่งครึ่ง: ซ้ายนักเรียน ขวาผู้ปกครอง
+   * st = { student: { orig, neu }, parent: { orig, neu } } · names() → { student, parent }
+   */
+  function mountSigHalves(getEl, st, names) {
+    const half = (role, label, name, disabled) => {
+      const x = st[role], cur = x.neu || x.orig;
+      return `<div class="sig-half ${disabled ? 'disabled' : ''}"><h4>${label}</h4><div class="who">${esc(name || (disabled ? 'ไม่มีชื่อผู้ปกครอง' : '-'))}</div>
+        <div class="sig-box">${cur ? `<img src="${cur}" alt="">` : '<span class="small">ยังไม่มีลายเซ็น</span>'}</div>
+        <div style="min-height:18px">${x.neu ? '<span class="sig-badge new">ลายเซ็นใหม่ (ยังไม่บันทึก)</span>' : x.orig ? '<span class="sig-badge">ลายเซ็นเดิม</span>' : ''}</div>
+        <div class="btns">${disabled ? '' : `<button type="button" class="btn sm soft" data-sign="${role}">${ic('pen')} ${cur ? 'เปลี่ยนลายเซ็น' : 'เซ็นชื่อ'}</button>`}
+          ${x.neu ? `<button type="button" class="btn sm ghost" data-undo="${role}">${ic('undo')} ${x.orig ? 'ใช้อันเดิม' : 'ยกเลิก'}</button>` : ''}</div></div>`;
+    };
+    const draw = () => {
+      const el = getEl(); if (!el) return;
+      const n = names();
+      el.innerHTML = half('student', 'นักเรียน', n.student, false) + half('parent', 'ผู้ปกครอง', n.parent, !String(n.parent || '').trim());
+      $$('[data-sign]', el).forEach((b) => (b.onclick = async () => {
+        const role = b.dataset.sign, x = st[role];
+        const img = await captureSignature(`ลายเซ็น${role === 'student' ? 'นักเรียน: ' + n.student : 'ผู้ปกครอง: ' + n.parent}`, x.neu || x.orig);
+        if (img) { x.neu = img; draw(); }
+      }));
+      $$('[data-undo]', el).forEach((b) => (b.onclick = () => { st[b.dataset.undo].neu = ''; draw(); }));
+    };
+    return { draw };
+  }
+
+  /**
    * ขั้นตอนลายเซ็นตอนกดบันทึกรายรับ: ครึ่งซ้ายนักเรียน ครึ่งขวาผู้ปกครอง
    * มีลายเซ็นเดิม → แสดงไว้ · เปลี่ยนได้ · ยกเลิกการเปลี่ยนกลับไปใช้อันเดิมได้
    * คืนค่า { result: 'saved' | 'all' | 'cancel', res }
@@ -1155,26 +1270,10 @@
         onClose: () => { if (!done) resolve({ result: 'cancel' }); },
       });
       $('[data-x]', m.el).onclick = () => m.close();
-      const half = (role, label, name, disabled) => {
-        const x = st[role], cur = x.neu || x.orig;
-        return `<div class="sig-half ${disabled ? 'disabled' : ''}"><h4>${label}</h4><div class="who">${esc(name || (disabled ? 'ไม่มีชื่อผู้ปกครอง' : '-'))}</div>
-          <div class="sig-box">${cur ? `<img src="${cur}" alt="">` : '<span class="small">ยังไม่มีลายเซ็น</span>'}</div>
-          <div style="min-height:18px">${x.neu ? '<span class="sig-badge new">ลายเซ็นใหม่</span>' : x.orig ? '<span class="sig-badge">ลายเซ็นเดิม</span>' : ''}</div>
-          <div class="btns">${disabled ? '' : `<button class="btn sm soft" data-sign="${role}">${ic('pen')} ${cur ? 'เปลี่ยนลายเซ็น' : 'เซ็นชื่อ'}</button>`}
-            ${x.neu ? `<button class="btn sm ghost" data-undo="${role}">${ic('undo')} ${x.orig ? 'ใช้อันเดิม' : 'ยกเลิก'}</button>` : ''}</div></div>`;
-      };
-      const draw = () => {
-        $('#sgH', m.el).innerHTML = half('student', 'นักเรียน', row.student.name, false) + half('parent', 'ผู้ปกครอง', row.parent, !String(row.parent || '').trim());
-        $$('[data-sign]', m.el).forEach((b) => (b.onclick = async () => {
-          const role = b.dataset.sign;
-          const img = await captureSignature(`ลายเซ็น${role === 'student' ? 'นักเรียน: ' + row.student.name : 'ผู้ปกครอง: ' + row.parent}`);
-          if (img) { st[role].neu = img; draw(); }
-        }));
-        $$('[data-undo]', m.el).forEach((b) => (b.onclick = () => { st[b.dataset.undo].neu = ''; draw(); }));
-      };
+      const W = mountSigHalves(() => $('#sgH', m.el), st, () => ({ student: row.student.name, parent: row.parent }));
       api('currentSigs', { student_id: row.student.student_id, parent_name: row.parent })
-        .then((c) => { st.student.orig = c.student || ''; st.parent.orig = c.parent || ''; draw(); })
-        .catch(() => draw());
+        .then((c) => { st.student.orig = c.student || ''; st.parent.orig = c.parent || ''; W.draw(); })
+        .catch(() => W.draw());
       const payload = () => {
         const one = (x) => (x.neu ? { image: x.neu } : x.orig ? { keep: true } : null);
         return { sig_student: one(st.student), sig_parent: String(row.parent || '').trim() ? one(st.parent) : null };
@@ -1407,13 +1506,27 @@
         <div class="field"><label>รายการ</label>${incomeItemField('id="uItem"', r.item)}</div>
         <div class="grid2"><div class="field"><label>${METHOD_LABEL}</label><select class="input" id="uMet">${METHODS.map((x) => `<option ${x === r.method ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
           <div class="field"><label>หมายเหตุ</label><input class="input" id="uNote" value="${esc(r.note)}"></div></div>
+        <div class="field"><label>ลายเซ็นผู้จ่ายเงินในใบเสร็จนี้</label><div class="sig-halves" id="uSig">${loadingCard()}</div></div>
         <div class="small">เลขที่ใบเสร็จจะไม่เปลี่ยน · จัดการรูปแนบได้ที่หน้าใบเสร็จ</div>`,
       footer: `<button class="btn ghost" data-c>ยกเลิก</button><button class="btn mint" data-s>${ic('check')} บันทึกการแก้ไข</button>`,
+      size: 'lg',
     });
+    // บล็อกลายเซ็น: แสดงลายเซ็นเดิมของใบเสร็จนี้ก่อน เปลี่ยนได้ ยกเลิกการเปลี่ยนได้
+    const sigSt = { student: { orig: '', neu: '' }, parent: { orig: '', neu: '' } };
+    const SW = mountSigHalves(() => $('#uSig', m.el), sigSt, () => ({ student: student.name, parent: $('#uPar', m.el).value }));
+    api('getReceipt', { type: 'income', receipt_no: r.receipt_no })
+      .then((x) => { sigSt.student.orig = (x.sigs || {}).student || ''; sigSt.parent.orig = (x.sigs || {}).parent || ''; SW.draw(); })
+      .catch(() => SW.draw());
+    $('#uPar', m.el).addEventListener('change', () => SW.draw());
     attachStudentSearch($('#uStu', m.el), (s) => { student = s; $('#uStu', m.el).value = `${s.student_id} ${s.name}`; $('#uCls', m.el).textContent = 'ชั้น ' + (classOf(s) || '-'); });
     $('[data-c]', m.el).onclick = m.close;
     $('[data-s]', m.el).onclick = (e) => quiet(busy(e.currentTarget, async () => {
-      await api('updateIncome', { receipt_no: r.receipt_no, student_id: student.student_id, parent_name: $('#uPar', m.el).value, date: $('#uDate', m.el).value, time: $('#uTime', m.el).value, receiver_id: $('#uRcv', m.el).value, amount: Number($('#uAmt', m.el).value), item: $('#uItem', m.el).value, method: $('#uMet', m.el).value, note: $('#uNote', m.el).value });
+      const parentName = $('#uPar', m.el).value.trim();
+      if (sigSt.parent.neu && !parentName) throw new Error('กรุณากรอกชื่อผู้ปกครองก่อนแนบลายเซ็นผู้ปกครอง');
+      await api('updateIncome', { receipt_no: r.receipt_no, student_id: student.student_id, parent_name: parentName, date: $('#uDate', m.el).value, time: $('#uTime', m.el).value, receiver_id: $('#uRcv', m.el).value, amount: Number($('#uAmt', m.el).value), item: $('#uItem', m.el).value, method: $('#uMet', m.el).value, note: $('#uNote', m.el).value });
+      for (const role of ['student', 'parent']) {
+        if (sigSt[role].neu) await api('signReceipt', { receipt_no: r.receipt_no, role, image: sigSt[role].neu });
+      }
       toast('แก้ไขเรียบร้อย', 'ok'); m.close(); invalidate(); route();
     }));
   }
@@ -1610,7 +1723,7 @@
       $('[data-a=share]', m.el).onclick = (e) => quiet(busy(e.currentTarget, () => exportReceipts([{ type, r }], fname, 'share')));
       $$('[data-rsign]', m.el).forEach((b) => (b.onclick = async () => {
         const role = b.dataset.rsign;
-        const img = await captureSignature(role === 'student' ? `ลายเซ็นนักเรียน: ${r.student_name}` : `ลายเซ็นผู้ปกครอง${r.parent_name ? ': ' + r.parent_name : ''}`);
+        const img = await captureSignature(role === 'student' ? `ลายเซ็นนักเรียน: ${r.student_name}` : `ลายเซ็นผู้ปกครอง${r.parent_name ? ': ' + r.parent_name : ''}`, ((r.sigs || {})[role]) || '');
         if (!img) return;
         try { r.sigs = await api('signReceipt', { receipt_no: r.receipt_no, role, image: img }); toast('บันทึกลายเซ็นแล้ว', 'ok'); invalidate(); draw(); }
         catch (e) { toast(e.message, 'err'); }
@@ -2210,7 +2323,7 @@
           <td data-label="ลายเซ็น" style="width:130px">${r.sig ? `<img src="${r.sig}" alt="" style="max-height:38px;max-width:120px">` : '<span class="small">ยังไม่มีลายเซ็น</span>'}</td>
           <td class="acts">${isAdmin() ? `<button class="btn icon sm ghost" data-er="${esc(r.receiver_id)}" title="แก้ไข">${ic('edit')}</button><button class="btn icon sm danger-soft" data-dr="${esc(r.receiver_id)}" title="ลบ">${ic('trash')}</button>` : ''}</td></tr>`).join('')}
         </tbody></table></div>` : emptyHTML('ยังไม่มีผู้รับเงิน', 'pen')}`;
-      $('#rvSign').onclick = async () => { const img = await captureSignature('ลายเซ็นผู้รับเงิน'); if (img) { newSig = img; draw(); } };
+      $('#rvSign').onclick = async () => { const img = await captureSignature('ลายเซ็นผู้รับเงิน', cur); if (img) { newSig = img; draw(); } };
       if ($('#rvUndo')) $('#rvUndo').onclick = () => { newSig = ''; draw(); };
       $('#rvSave').onclick = (e) => quiet(busy(e.currentTarget, async () => {
         all = await api('saveReceiver', { mine: true, name: $('#rvN').value, position: $('#rvP').value, image: newSig || undefined });
